@@ -8,22 +8,19 @@
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
-    "lint": "turbo run lint"
+    "lint": "turbo run lint",
+    "test:integration": "node scripts/integration-test.mjs"
   },
   "devDependencies": {
-    "@langchain/langgraph-cli": "^1.0.4",
+    "@langchain/langgraph-cli": "1.1.13",
     "eslint": "^9.39.1",
     "eslint-config-next": "^16.0.8",
+    "playwright": "1.58.0",
     "turbo": "^2.3.3"
   },
-  "packageManager": "npm@10",
+  "packageManager": "npm@11.12.1",
   "engines": {
     "node": ">=18.0.0"
-  },
-  "overrides": {
-    "@langchain/core": "^1.0.1",
-    "@langchain/langgraph": "1.0.2",
-    "typescript": "5.6.3"
   },
   "dependencies": {
     "@langchain/google": "^0.1.1",

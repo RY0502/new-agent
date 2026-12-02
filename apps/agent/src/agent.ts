@@ -3,21 +3,17 @@
  * It defines the workflow graph, state, tools, nodes and edges.
  */
 
+import { RunnableConfig } from "@langchain/core/runnables";
 import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { MemorySaver, StateGraph } from "@langchain/langgraph";
 import { CopilotKitStateAnnotation } from "@copilotkit/sdk-js/langchain";
 import { copilotKitEmitMessage, copilotKitEmitState } from "@copilotkit/sdk-js/langchain";
 import { Annotation } from "@langchain/langgraph";
-import { ChatMistralAI } from "@langchain/mistralai";
 import { ChatGoogle } from "@langchain/google";
-import { ChatGroq } from "@langchain/groq";
-import * as path from "path";
-import { fileURLToPath } from "url";
-import { A2uiSchemaManager, CatalogConfig, parseResponseToParts } from "./a2ui/schema-manager.js";
-import { convertToLegacyFormat } from "./a2ui/component-converter.js";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { getCloudflareClient, getNvidiaClient, parseClassification } from "./llm-providers";
+import { A2uiSchemaManager, parseResponseToParts } from "./a2ui/schema-manager";
+import { getCatalogConfig } from "./a2ui/catalog-source";
+import { convertToLegacyFormat } from "./a2ui/component-converter";
 
 function extractText(c: any): string {
   if (typeof c === "string") return c;
@@ -48,30 +44,10 @@ function getLastUserText(messages: any[]): string {
 
 const REQUEST_TIMEOUT = Number(process.env.REQUEST_TIMEOUT || 120000); // 2 minutes for low-memory systems
 const LLM_TIMEOUT = Number(process.env.LLM_TIMEOUT || 90000);         // 90 seconds for LLM calls
-const GROQ_TIMEOUT = Number(process.env.GROQ_TIMEOUT || 45000);       // 45 seconds for Groq
+const NVIDIA_TIMEOUT = Number(process.env.NVIDIA_TIMEOUT || process.env.GROQ_TIMEOUT || 45000); // routing classifier
 
 // Initialize A2UI v0.9 Schema Manager
-const catalogConfig: CatalogConfig = {
-  name: "chat-agent-custom",
-  catalogPath: path.join(__dirname, "catalogs", "custom_catalog.json"),
-  examplesPath: path.join(__dirname, "catalogs", "examples", "*.json")
-};
-
-const a2uiSchemaManager = new A2uiSchemaManager("0.9", [catalogConfig]);
-
-let mistralInstance: ChatMistralAI | null = null;
-let geminiInstance: ChatGoogle | null = null;
-let groqInstance: ChatGroq | null = null;
-
-function getMistralClient(): ChatMistralAI {
-  if (!mistralInstance) {
-    mistralInstance = new ChatMistralAI({ 
-      model: "mistral-large-latest",
-      maxRetries: 1
-    });
-  }
-  return mistralInstance;
-}
+const a2uiSchemaManager = new A2uiSchemaManager("0.9", [getCatalogConfig()]);
 
 function getGeminiClient(): ChatGoogle {
   const key1 = process.env.GOOGLE_API_KEY;
@@ -81,7 +57,6 @@ function getGeminiClient(): ChatGoogle {
   const apiKey = keyToggle ? key1 : (key2 || key1);
   keyToggle = !keyToggle;
   
-  console.log(`[Gemini] Using API key: ${apiKey?.substring(0, 10)}... (toggle: ${!keyToggle})`);
   
   // Create new instance with selected API key for true round-robin
   const client = new ChatGoogle({
@@ -95,17 +70,6 @@ function getGeminiClient(): ChatGoogle {
   ]) as ChatGoogle;
   
   return client;
-}
-
-function getGroqClient(): ChatGroq {
-  if (!groqInstance) {
-    groqInstance = new ChatGroq({
-      model: "openai/gpt-oss-120b",
-      temperature: 0,
-      maxRetries: 1
-    });
-  }
-  return groqInstance;
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, operation: string): Promise<T> {
@@ -188,12 +152,16 @@ const AgentStateAnnotation = Annotation.Root({
 // 2. Define the type for our agent state
 export type AgentState = typeof AgentStateAnnotation.State;
 
-const mistralChat = async (
+/**
+ * Answers non-search queries with Cloudflare Workers AI and converts the A2UI JSON reply
+ * into the tag format the web renderer understands.
+ */
+const cloudflareChat = async (
   state: typeof AgentStateAnnotation.State,
-  _config: any,
+  _config: RunnableConfig,
 ): Promise<typeof AgentStateAnnotation.Update> => {
   try {
-    const mistral = getMistralClient();
+    const llm = getCloudflareClient();
     const lastUser = getLastUserText(state.messages as any);
     
     // Generate A2UI v0.9 system prompt
@@ -217,12 +185,12 @@ const mistralChat = async (
     );
     
     const reply = await withTimeout(
-      mistral.invoke([
+      llm.invoke([
         ["system", systemPrompt],
         ["user", lastUser],
       ] as any),
       LLM_TIMEOUT,
-      "Mistral API call"
+      "Cloudflare Workers AI call"
     );
     
     let responseText = "";
@@ -248,7 +216,7 @@ const mistralChat = async (
     return { messages: [new AIMessage(text)] };
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : "Unknown error";
-    console.error("Mistral chat error:", errorMsg);
+    console.error("Cloudflare chat error:", errorMsg);
     return { 
       messages: [new AIMessage(`<section>Error</section><a2-result>Unable to process request: ${errorMsg}. Please try again.</a2-result>`)] 
     };
@@ -259,7 +227,7 @@ let keyToggle = true;
 
 const geminiSearch = async (
   state: typeof AgentStateAnnotation.State,
-  _config: any,
+  _config: RunnableConfig,
 ): Promise<typeof AgentStateAnnotation.Update> => {
   try {
     const llm = getGeminiClient();
@@ -327,7 +295,7 @@ const geminiSearch = async (
 };
 
 const appData = async (
-  _config: any
+  _config: RunnableConfig
 ): Promise<typeof AgentStateAnnotation.Update> => {
   const appEvent = "Classifying search intent";
   await copilotKitEmitMessage(_config, `<status>${appEvent}</status>`);
@@ -337,38 +305,25 @@ const appData = async (
   };
 }
 
-const groqClassify = async (
+/**
+ * Decides with an NVIDIA-hosted model whether the query needs live web search.
+ */
+const nvidiaClassify = async (
   state: typeof AgentStateAnnotation.State,
-  _config: any
+  _config: RunnableConfig
 ): Promise<typeof AgentStateAnnotation.Update> => {
   try {
-    const groq = getGroqClient();
+    const classifier = getNvidiaClient();
     const res = await withTimeout(
-      groq.invoke([
+      classifier.invoke([
         ["system", 'Classify if the query requires real-time web data (SEARCH) or can be answered by training data (NO_SEARCH). Output ONLY JSON: {"needs_search": boolean, "reason": "string"}'],
         ["user", getLastUserText(state.messages as any)],
       ] as any),
-      GROQ_TIMEOUT,
-      "Groq classify"
+      NVIDIA_TIMEOUT,
+      "NVIDIA classify"
     );
     
-    let needsSearch = false;
-    let reason: string | undefined = undefined;
-    try {
-      let contentText = "";
-      if (typeof res.content === "string") {
-        contentText = res.content;
-      } else if (Array.isArray(res.content)) {
-        const textPart = (res.content as any[]).find((p) => p?.type === "text");
-        contentText = textPart?.text ?? "";
-      }
-      const parsed = JSON.parse(contentText);
-      needsSearch = !!parsed.needs_search;
-      reason = typeof parsed.reason === "string" ? parsed.reason : undefined;
-    } catch (parseError) {
-      console.error("Failed to parse Groq classification response", parseError);
-      needsSearch = false;
-    }
+    const { needsSearch } = parseClassification(extractText(res.content));
     
     const rawMsg = needsSearch ? "Routing: SEARCH" : "Routing: NO_SEARCH";
     await copilotKitEmitMessage(_config, `<status>${rawMsg}</status>`);
@@ -377,7 +332,7 @@ const groqClassify = async (
       logs: [...(state.logs || []), rawMsg],
     };
   } catch (error) {
-    console.error("Groq classify error:", error);
+    console.error("NVIDIA classify error:", error instanceof Error ? error.message : error);
     const rawMsg = "Routing: NO_SEARCH (fallback)";
     await copilotKitEmitMessage(_config, `<status>${rawMsg}</status>`);
     return {
@@ -387,23 +342,24 @@ const groqClassify = async (
   }
 };
 
-// groqUIDecider removed - A2UI v0.9 handles component selection automatically via catalog and LLM
+// UI component selection is handled by the LLM via the A2UI v0.9 catalog
 
 export const route = (
   state: any,
-): "__end__" | "geminiSearch" | "mistralChat" => {
-  return state.needsSearch ? "geminiSearch" : "mistralChat";
+): "__end__" | "geminiSearch" | "cloudflareChat" => {
+  return state.needsSearch ? "geminiSearch" : "cloudflareChat";
 };
 
-const workflow = new StateGraph(AgentStateAnnotation)
+// Exported uncompiled so the Spacefast worker can compile it without a checkpointer.
+export const workflow = new StateGraph(AgentStateAnnotation)
   .addNode("appData", appData)
-  .addNode("groqClassify", groqClassify)
-  .addNode("mistralChat", mistralChat)
+  .addNode("nvidiaClassify", nvidiaClassify)
+  .addNode("cloudflareChat", cloudflareChat)
   .addNode("geminiSearch", geminiSearch)
   .addEdge("__start__", "appData")
-  .addEdge("appData", "groqClassify")
-  .addConditionalEdges("groqClassify", route)
-  .addEdge("mistralChat", "__end__")
+  .addEdge("appData", "nvidiaClassify")
+  .addConditionalEdges("nvidiaClassify", route)
+  .addEdge("cloudflareChat", "__end__")
   .addEdge("geminiSearch", "__end__");
 
 class LimitedMemorySaver extends MemorySaver {
@@ -416,7 +372,7 @@ class LimitedMemorySaver extends MemorySaver {
     this.maxCheckpoints = maxCheckpoints;
   }
 
-  async put(config: any, checkpoint: any, metadata: any): Promise<any> {
+  async put(config: RunnableConfig, checkpoint: any, metadata: any): Promise<RunnableConfig> {
     const threadId = config.configurable?.thread_id || "default";
     
     // Track checkpoint count for this thread

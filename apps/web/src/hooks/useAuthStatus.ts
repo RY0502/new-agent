@@ -10,7 +10,18 @@ type User = {
   prefs?: Record<string, unknown>;
 };
 
-export function useAuthStatus() {
+export interface AuthStatus {
+  user: User | null;
+  loading: boolean;
+  loggedIn: boolean;
+  login: () => void;
+  logout: () => Promise<void>;
+}
+
+/**
+ * Appwrite session state plus Google OAuth login/logout actions.
+ */
+export function useAuthStatus(): AuthStatus {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 

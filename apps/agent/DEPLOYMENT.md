@@ -76,13 +76,14 @@ nano .env
 ```env
 GOOGLE_API_KEY=your_google_api_key
 ANOTHER_GOOGLE_API_KEY=your_backup_google_key
-MISTRAL_API_KEY=your_mistral_key
-GROQ_API_KEY=your_groq_key
+CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id
+CLOUDFLARE_API_TOKEN=your_cloudflare_workers_ai_api_token
+NVIDIA_API_KEY=your_nvidia_api_key
 
 NODE_OPTIONS=--max-old-space-size=768 --max-semi-space-size=2
 REQUEST_TIMEOUT=60000
 LLM_TIMEOUT=60000
-GROQ_TIMEOUT=60000
+NVIDIA_TIMEOUT=60000
 MAX_CONCURRENT_REQUESTS=2
 ENABLE_REQUEST_QUEUE=true
 MAX_CHECKPOINT_HISTORY=5

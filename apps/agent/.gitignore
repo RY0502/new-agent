@@ -1,12 +1,11 @@
 # Dependencies
 node_modules/
-.pnpm-store/
-pnpm-lock.yaml
 package-lock.json
 yarn.lock
 
 # Environment variables
 .env
+.env.server
 .env.local
 .env.*.local
 
@@ -26,7 +25,19 @@ Thumbs.db
 # Logs
 *.log
 npm-debug.log*
-pnpm-debug.log*
 
 # LangGraph API
 .langgraph_api
+
+!.env.example
+!.env.server.example
+
+# Spacefast worker bundle
+dist-spacefast/
+.spacefast/state.json
+/.spacefast-*
+.spacefast/.spacefast-*
+.spacefast/.space-link-*.tmp
+
+# Local Spacefast CLI state (claim tokens)
+.spacefast/

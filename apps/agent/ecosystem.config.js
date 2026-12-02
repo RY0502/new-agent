@@ -3,7 +3,7 @@ module.exports = {
     {
       name: 'langgraph-agent',
       script: 'bash',
-      args: '-lc "pnpm exec langgraphjs dev --host 0.0.0.0 --port 8123 --no-browser"',
+      args: '-lc "npx --no -- langgraphjs dev --host 0.0.0.0 --port 8123 --no-browser"',
       cwd: '/home/opc/new-agent-main/apps/agent',
       instances: 1,
       exec_mode: 'fork',
@@ -26,7 +26,7 @@ module.exports = {
         // Agent runtime tuning
         REQUEST_TIMEOUT: '180000',
         LLM_TIMEOUT: '120000',
-        GROQ_TIMEOUT: '60000',
+        NVIDIA_TIMEOUT: '60000',
         MAX_CONCURRENT_REQUESTS: '1',
         ENABLE_REQUEST_QUEUE: 'true',
         LOG_LEVEL: 'warn',

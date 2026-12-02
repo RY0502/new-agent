@@ -1,871 +1,841 @@
-import { LitElement, css, html } from "lit";
-import { ifDefined } from "lit/directives/if-defined.js";
+import { LitElement, css, html, nothing, svg, type PropertyValues } from "lit";
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * A2UI web components (Lit). Rendered inside assistant messages via the tag
+ * bridge in ./tag-renderers. Styling reads the --a2-* tokens from globals.css
+ * (custom properties pierce shadow DOM), is always dark, avoids backdrop
+ * filters (slow on mobile Safari) and never shifts layout on hover.
+ * ════════════════════════════════════════════════════════════════════════ */
 
 /**
- * Ultimate A2UI JSON Parser
+ * Tolerant JSON extraction from LLM output: decodes HTML entities, strips zero-width
+ * characters and trailing prose, and returns the first valid JSON value found.
  */
-function safeParseJSON(text: string) {
+function safeParseJSON(text: string): any {
   if (!text) return null;
-
   let unescaped = text;
   try {
-    const doc = new DOMParser().parseFromString(text, 'text/html');
-    unescaped = doc.documentElement.textContent || text;
-  } catch (e) { }
-
-  let cleaned = unescaped.replace(/[\u200b-\u200d\ufeff]/g, '').trim();
-
-  // Sniff for JSON block by finding first brace/bracket
+    unescaped = new DOMParser().parseFromString(text, "text/html").documentElement.textContent || text;
+  } catch {
+    /* keep raw text */
+  }
+  const cleaned = unescaped.replace(/[\u200b-\u200d\ufeff]/g, "").trim();
   const firstBrace = cleaned.indexOf("{");
   const firstBracket = cleaned.indexOf("[");
-  const start = (firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) ? firstBrace : firstBracket;
-
+  const start = firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket) ? firstBrace : firstBracket;
   if (start === -1) {
-    try { return JSON.parse(cleaned); } catch (e) { return null; }
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      return null;
+    }
   }
-
-  // Find the last possible JSON end character
-  const lastBrace = cleaned.lastIndexOf("}");
-  const lastBracket = cleaned.lastIndexOf("]");
-  const end = Math.max(lastBrace, lastBracket);
-
-  if (end > start) {
-    // LLM robustness: Try shrinking the string from the end to find the first valid JSON object.
-    // This handles accidental trailing characters (like extra braces or prose) thrown in by the model.
-    for (let i = end; i >= start; i--) {
-      const char = cleaned[i];
-      if (char === "}" || char === "]") {
-        const candidate = cleaned.substring(start, i + 1);
-        try { return JSON.parse(candidate); } catch (e) { }
+  const end = Math.max(cleaned.lastIndexOf("}"), cleaned.lastIndexOf("]"));
+  for (let i = end; i > start; i--) {
+    if (cleaned[i] === "}" || cleaned[i] === "]") {
+      try {
+        return JSON.parse(cleaned.substring(start, i + 1));
+      } catch {
+        /* shrink and retry */
       }
     }
   }
-
-  try { return JSON.parse(cleaned); } catch (e) { return null; }
-}
-
-function coerceToNumber(value: any): number {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string") {
-    const raw = value.trim().toLowerCase();
-    if (!raw) return 0;
-
-    const unitMatch = raw.match(/^(-?[\d,.]+)\s*([kmbt%])?$/i);
-    if (unitMatch) {
-      const n = parseFloat(unitMatch[1].replace(/,/g, ""));
-      if (!Number.isFinite(n)) return 0;
-      const u = unitMatch[2];
-      if (u === "k") return n * 1e3;
-      if (u === "m") return n * 1e6;
-      if (u === "b") return n * 1e9;
-      if (u === "t") return n * 1e12;
-      if (u === "%") return n;
-      return n;
-    }
-
-    const cleaned = raw.replace(/[^\d.-]/g, "");
-    const parsed = parseFloat(cleaned);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-  return 0;
+  return null;
 }
 
 /**
- * Base class with MutationObserver for streaming reactivity.
+ * Converts numbers or strings like "1.2B", "45%", "3,400" into a number (0 when unparsable).
+ */
+function coerceToNumber(value: any): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value !== "string") return 0;
+  const raw = value.trim().toLowerCase();
+  if (!raw) return 0;
+  const unit = raw.match(/^(-?[\d,.]+)\s*([kmbt%])?$/i);
+  if (unit) {
+    const n = parseFloat(unit[1].replace(/,/g, ""));
+    if (!Number.isFinite(n)) return 0;
+    const multiplier: Record<string, number> = { k: 1e3, m: 1e6, b: 1e9, t: 1e12 };
+    return n * (multiplier[unit[2] ?? ""] ?? 1);
+  }
+  const parsed = parseFloat(raw.replace(/[^\d.-]/g, ""));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+let compactFormatter: Intl.NumberFormat | null = null;
+
+/**
+ * Formats numbers compactly (1.2K, 3.4B) so values never overflow narrow charts.
+ */
+function formatCompact(value: number): string {
+  try {
+    compactFormatter ??= new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+    return compactFormatter.format(value);
+  } catch {
+    return String(Math.round(value * 10) / 10);
+  }
+}
+
+/**
+ * Picks the first array found under the given keys (or the value itself when it is one).
+ */
+function pickArray(parsed: any, keys: string[]): any[] {
+  if (Array.isArray(parsed)) return parsed;
+  for (const key of keys) if (Array.isArray(parsed?.[key])) return parsed[key];
+  return [];
+}
+
+/**
+ * Reads a component's JSON payload from its `data` attribute or text content.
+ */
+function payloadOf(el: HTMLElement & { data?: string }): any {
+  return safeParseJSON((el.data || el.textContent || "").trim());
+}
+
+const PALETTE = ["#818cf8", "#22d3ee", "#a78bfa", "#f472b6", "#fbbf24", "#34d399", "#60a5fa", "#a3e635", "#fb7185", "#c084fc"];
+
+/* ─── Shared styles ────────────────────────────────────────────────────── */
+
+const base = css`
+  :host {
+    display: block;
+    box-sizing: border-box;
+    color: var(--a2-text-main, #e2e8f0);
+    font-family: inherit;
+    -webkit-font-smoothing: antialiased;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  .surface {
+    background: var(--a2-card-bg, rgba(255, 255, 255, 0.035));
+    border: 1px solid var(--a2-card-border, rgba(255, 255, 255, 0.08));
+    border-radius: var(--a2-radius-lg, 20px);
+    box-shadow: var(--a2-card-shadow, none);
+  }
+  .muted { color: var(--a2-text-muted, #94a3b8); }
+  .empty { padding: 14px 16px; font-size: 13px; color: var(--a2-text-muted, #94a3b8); }
+  .scroll-x {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--a2-track, rgba(255, 255, 255, 0.15)) transparent;
+  }
+  .scroll-x::-webkit-scrollbar { height: 6px; }
+  .scroll-x::-webkit-scrollbar-thumb { background: var(--a2-track, rgba(255, 255, 255, 0.15)); border-radius: 999px; }
+`;
+
+/**
+ * Base element: re-renders when the light-DOM payload changes (streaming tokens).
  */
 class A2uiBase extends LitElement {
-  private _observer?: MutationObserver;
+  private observer?: MutationObserver;
+
   connectedCallback() {
     super.connectedCallback();
-    this._observer = new MutationObserver(() => this.requestUpdate());
-    this._observer.observe(this, { childList: true, characterData: true, subtree: true });
+    this.observer = new MutationObserver(() => this.requestUpdate());
+    this.observer.observe(this, { childList: true, characterData: true, subtree: true });
   }
+
   disconnectedCallback() {
-    this._observer?.disconnect();
+    this.observer?.disconnect();
     super.disconnectedCallback();
   }
 }
 
+/* ─── Status (agent reasoning log) ─────────────────────────────────────── */
+
 class A2uiStatus extends A2uiBase {
-  static properties = { text: { type: String }, isOpen: { type: Boolean } };
-  static styles = css`
-    :host { display: block; margin-bottom: 20px; }
-    .container {
-      background: rgba(255, 255, 255, 0.4); backdrop-filter: blur(12px);
-      border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 20px; overflow: hidden;
-      transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    @media (prefers-color-scheme: dark) { .container { background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.08); } }
-    
-    .header {
-      padding: 12px 20px; display: flex; align-items: center; justify-content: space-between;
-      cursor: pointer; user-select: none; transition: background 0.3s ease;
-      min-height: 44px;
-    }
-    .header:hover { background: rgba(79, 70, 229, 0.05); }
-    .label { font-size: 11px; font-weight: 800; text-transform: uppercase; color: #a5b4fc; letter-spacing: 0.1em; display: flex; align-items: center; gap: 8px; }
-    .label::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #a5b4fc; box-shadow: 0 0 10px #a5b4fc; }
-    @media (prefers-color-scheme: dark) { .label { color: #a5b4fc; } .label::before { background: #a5b4fc; box-shadow: 0 0 10px #a5b4fc; } }
-
-    .chevron {
-      width: 20px; height: 20px; color: #64748b;
-      transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    .container.open .chevron { transform: rotate(180deg); }
-
-    .content {
-      max-height: 0; overflow: hidden; transition: max-height 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-      display: flex; flex-wrap: wrap; gap: 8px; padding: 0 20px;
-    }
-    .container.open .content { max-height: 500px; padding: 0 20px 20px 20px; }
-
-    .badge {
-      display: inline-flex; align-items: center; border-radius: 12px;
-      padding: 6px 14px; font-size: 10px; font-weight: 700;
-      background: rgba(255, 255, 255, 0.5); color: #475569;
-      border: 1px solid rgba(0, 0, 0, 0.05); box-shadow: 0 2px 5px rgba(0,0,0,0.02);
-    }
-    @media (prefers-color-scheme: dark) { .badge { background: rgba(255, 255, 255, 0.03); color: #94a3b8; border-color: rgba(255, 255, 255, 0.05); } }
-    
-    @media (max-width: 768px) {
-      :host { margin-bottom: 16px; }
-      .header { padding: 10px 16px; }
-      .content { gap: 6px; padding: 0 16px; }
-      .container.open .content { padding: 0 16px 16px 16px; }
-      .badge { padding: 5px 12px; font-size: 9px; }
-    }
-    
-    @media (max-width: 375px) {
-      .header { padding: 8px 12px; }
-      .content { gap: 4px; padding: 0 12px; }
-      .container.open .content { padding: 0 12px 12px 12px; }
-    }
-  `;
+  static properties = { text: { type: String }, open: { state: true } };
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 14px; }
+      .box { overflow: hidden; border-radius: var(--a2-radius-md, 14px); }
+      button.head {
+        all: unset;
+        box-sizing: border-box;
+        width: 100%;
+        min-height: 42px;
+        padding: 9px 14px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        cursor: pointer;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      button.head:focus-visible { outline: 2px solid var(--a2-primary, #a5b4fc); outline-offset: -2px; border-radius: var(--a2-radius-md, 14px); }
+      .spark {
+        flex: none; width: 8px; height: 8px; border-radius: 50%;
+        background: var(--a2-primary, #a5b4fc);
+        box-shadow: 0 0 0 4px rgba(165, 180, 252, 0.15);
+      }
+      .title { flex: none; font-size: 12.5px; font-weight: 650; color: var(--a2-text-title, #f8fafc); }
+      .count { flex: none; font-size: 12px; color: var(--a2-text-muted, #94a3b8); }
+      .preview { flex: 1; min-width: 0; font-size: 12.5px; color: var(--a2-text-muted, #94a3b8); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .chev { flex: none; width: 16px; height: 16px; color: var(--a2-text-muted, #94a3b8); transition: transform 0.25s ease; }
+      .open .chev { transform: rotate(180deg); }
+      ol { list-style: none; margin: 0; padding: 0 14px 12px 32px; display: none; }
+      .open ol { display: block; }
+      li { position: relative; padding: 4px 0; font-size: 13px; color: var(--a2-text-main, #e2e8f0); line-height: 1.5; }
+      li::before {
+        content: ""; position: absolute; left: -17px; top: 11px; width: 6px; height: 6px; border-radius: 50%;
+        background: var(--a2-card-border, rgba(255, 255, 255, 0.2)); border: 1px solid var(--a2-primary, #a5b4fc);
+      }
+      @media (max-width: 480px) { .preview { display: none; } }
+    `,
+  ];
   declare text: string;
-  declare isOpen: boolean;
-  constructor() { super(); this.isOpen = false; }
+  declare open: boolean;
+
+  constructor() {
+    super();
+    this.open = false;
+  }
+
   render() {
-    const raw = (this.text || (this.textContent || "")).replace(/\\n/g, "\n");
-    const parts = raw.split(/\r?\n+/).map((p) => p.trim()).filter(Boolean);
-    if (parts.length === 0) return html``;
+    const raw = (this.text || this.textContent || "").replace(/\\n/g, "\n");
+    const steps = raw.split(/\r?\n+/).map((s) => s.trim()).filter(Boolean);
+    if (!steps.length) return nothing;
     return html`
-      <div class="container ${this.isOpen ? "open" : ""}">
-        <div class="header" @click=${() => this.isOpen = !this.isOpen}>
-          <span class="label">Thinking</span>
-          <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="6 9 12 15 18 9"></polyline>
-          </svg>
-        </div>
-        <div class="content">
-          ${parts.map((p) => html`<span class="badge">${p}</span>`)}
-        </div>
+      <div class="surface box ${this.open ? "open" : ""}">
+        <button class="head" aria-expanded=${this.open} @click=${() => (this.open = !this.open)}>
+          <span class="spark"></span>
+          <span class="title">Reasoning</span>
+          <span class="count">· ${steps.length} ${steps.length === 1 ? "step" : "steps"}</span>
+          <span class="preview">${steps[steps.length - 1]}</span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+        </button>
+        <ol>${steps.map((s) => html`<li>${s}</li>`)}</ol>
       </div>
     `;
   }
 }
 
+/* ─── Section eyebrow ──────────────────────────────────────────────────── */
+
 class A2uiSection extends A2uiBase {
-  static styles = css`
-    :host { display: block; margin: 32px 0 20px; }
-    .container { display: flex; align-items: center; gap: 16px; }
-    .dot {
-      flex-shrink: 0; width: 10px; height: 10px; border-radius: 9999px;
-      background: linear-gradient(135deg, #4f46e5, #9333ea);
-      box-shadow: 0 0 20px rgba(79, 70, 229, 0.7);
-    }
-    .title {
-      font-size: 21px; font-weight: 900; letter-spacing: -0.03em;
-      background: linear-gradient(135deg, #f8fafc, #cbd5e1);
-      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-    }
-    @media (prefers-color-scheme: dark) { .title { background: linear-gradient(135deg, #f8fafc, #cbd5e1); -webkit-background-clip: text; } }
-  `;
-  render() { return html`<div class="container"><span class="dot"></span><span class="title"><slot></slot></span></div>`; }
+  static styles = [
+    base,
+    css`
+      :host { margin: 6px 0 12px; }
+      .row { display: flex; align-items: center; gap: 10px; }
+      .bar { width: 18px; height: 3px; border-radius: 2px; background: linear-gradient(90deg, var(--a2-accent, #6366f1), var(--a2-secondary, #a855f7)); }
+      .label { font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--a2-text-muted, #94a3b8); }
+    `,
+  ];
+  render() {
+    return html`<div class="row"><span class="bar"></span><span class="label"><slot></slot></span></div>`;
+  }
 }
 
+/* ─── Result (main prose answer) ───────────────────────────────────────── */
+
 class A2uiResult extends A2uiBase {
-  static styles = css`
-    :host { display: block; margin: 20px 0; }
-    .card {
-      position: relative; border-radius: 32px; padding: 32px 36px;
-      background: rgba(255, 255, 255, 0.05); backdrop-filter: blur(40px);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.2), 0 8px 20px -6px rgba(0, 0, 0, 0.1);
-      transition: all 0.6s cubic-bezier(0.16, 1, 0.3, 1); overflow: hidden;
-    }
-    .card::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 5px; background: linear-gradient(90deg, #4f46e5, #9333ea, #ec4899); opacity: 0.8; }
-    .content { color: #f1f5f9; font-size: 17px; line-height: 1.85; }
-    @media (prefers-color-scheme: dark) { .card { background: rgba(15, 23, 42, 0.6); border-color: rgba(255, 255, 255, 0.08); } .content { color: #f1f5f9; } }
-    
-    @media (max-width: 768px) {
-      :host { margin: 16px 0; }
-      .card { border-radius: 24px; padding: 24px 28px; }
-      .content { font-size: 15px; line-height: 1.75; }
-    }
-    
-    @media (max-width: 375px) {
-      .card { border-radius: 20px; padding: 20px 24px; }
-      .content { font-size: 14px; line-height: 1.7; }
-    }
-  `;
-  render() { return html`<div class="card"><div class="content"><slot></slot></div></div>`; }
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      .card { position: relative; overflow: hidden; padding: 18px 20px; }
+      .card::before {
+        content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+        background: linear-gradient(90deg, var(--a2-accent, #6366f1), var(--a2-secondary, #a855f7), var(--a2-tertiary, #ec4899));
+        opacity: 0.85;
+      }
+      .content { font-size: 15.5px; line-height: 1.75; color: var(--a2-text-main, #e2e8f0); white-space: pre-wrap; overflow-wrap: anywhere; }
+      @media (max-width: 640px) { .card { padding: 14px 16px; } .content { font-size: 15px; } }
+    `,
+  ];
+  render() {
+    return html`<div class="surface card"><div class="content"><slot></slot></div></div>`;
+  }
 }
+
+/* ─── Table ────────────────────────────────────────────────────────────── */
 
 class A2uiTable extends A2uiBase {
   static properties = { data: { type: String } };
-  static styles = css`
-    :host { 
-      display: block; margin: 28px 0; overflow-x: auto; 
-      -webkit-overflow-scrolling: touch;
-      scrollbar-width: thin;
-      scrollbar-color: rgba(165, 180, 252, 0.3) rgba(255, 255, 255, 0.05);
-    }
-    :host::-webkit-scrollbar { height: 8px; }
-    :host::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.05); border-radius: 4px; }
-    :host::-webkit-scrollbar-thumb { background: rgba(165, 180, 252, 0.3); border-radius: 4px; }
-    :host::-webkit-scrollbar-thumb:hover { background: rgba(165, 180, 252, 0.5); }
-    
-    .outer-wrap {
-      border-radius: 28px; border: 1px solid rgba(255, 255, 255, 0.08);
-      background: rgba(255, 255, 255, 0.04); backdrop-filter: blur(32px);
-      overflow: hidden; box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.2);
-    }
-    table { width: 100%; border-collapse: collapse; font-size: 15px; }
-    thead th { background: rgba(255, 255, 255, 0.06); color: #f8fafc; font-weight: 800; text-align: left; padding: 20px 24px; border-bottom: 2px solid rgba(255, 255, 255, 0.05); white-space: nowrap; }
-    tbody td { padding: 20px 24px; color: #cbd5e1; border-bottom: 1px solid rgba(255, 255, 255, 0.03); }
-    tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.02); }
-    tbody tr:hover { background: rgba(79, 70, 229, 0.08); }
-    @media (prefers-color-scheme: dark) {
-      .outer-wrap { background: rgba(15, 23, 42, 0.5); border-color: rgba(255, 255, 255, 0.07); }
-      thead th { background: rgba(30, 41, 59, 0.6); color: #f8fafc; border-bottom-color: rgba(255, 255, 255, 0.08); }
-      tbody td { color: #cbd5e1; border-bottom-color: rgba(255, 255, 255, 0.04); }
-      tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.02); }
-      tbody tr:hover { background: rgba(79, 70, 229, 0.12); }
-    }
-    
-    @media (max-width: 768px) {
-      :host { margin: 20px 0; }
-      .outer-wrap { border-radius: 20px; }
-      table { font-size: 13px; }
-      thead th { padding: 14px 16px; font-size: 12px; }
-      tbody td { padding: 14px 16px; }
-    }
-    
-    @media (max-width: 375px) {
-      :host { margin: 16px 0; }
-      .outer-wrap { border-radius: 16px; }
-      table { font-size: 12px; }
-      thead th { padding: 12px 12px; font-size: 11px; }
-      tbody td { padding: 12px 12px; }
-    }
-  `;
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      .wrap { overflow: hidden; }
+      table { width: 100%; min-width: max-content; border-collapse: collapse; font-size: 14px; }
+      th {
+        position: sticky; top: 0;
+        background: var(--a2-surface-strong, rgba(255, 255, 255, 0.05));
+        color: var(--a2-text-title, #f8fafc);
+        font-size: 12px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase;
+        text-align: left; padding: 12px 16px; white-space: nowrap;
+        border-bottom: 1px solid var(--a2-card-border, rgba(255, 255, 255, 0.08));
+      }
+      td { padding: 11px 16px; color: var(--a2-text-main, #e2e8f0); border-bottom: 1px solid var(--a2-hairline, rgba(255, 255, 255, 0.05)); vertical-align: top; }
+      td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      tr:last-child td { border-bottom: 0; }
+      tbody tr:nth-child(even) td { background: var(--a2-zebra, rgba(255, 255, 255, 0.015)); }
+      @media (hover: hover) { tbody tr:hover td { background: var(--a2-hover, rgba(129, 140, 248, 0.07)); } }
+      @media (max-width: 640px) { table { font-size: 13px; } th, td { padding: 10px 12px; } }
+    `,
+  ];
   declare data: string | undefined;
 
-  normalizeData(parsed: any) {
-    if (!parsed) return null;
-    if (parsed.columns && parsed.rows && Array.isArray(parsed.columns) && Array.isArray(parsed.rows)) return { columns: parsed.columns, rows: parsed.rows };
-    let list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.items) ? parsed.items : (Array.isArray(parsed.data) ? parsed.data : null));
-    if (!list || list.length === 0) return null;
+  /**
+   * Accepts {columns, rows} or an array of objects (keys become columns).
+   */
+  private toTable(parsed: any): { columns: string[]; rows: any[][] } | null {
+    if (Array.isArray(parsed?.columns) && Array.isArray(parsed?.rows)) return { columns: parsed.columns, rows: parsed.rows };
+    const list = pickArray(parsed, ["items", "data", "rows"]);
+    if (!list.length || typeof list[0] !== "object") return null;
     const columns = Object.keys(list[0]);
-    const rows = list.map((item: any) => columns.map(k => item[k]));
-    return { columns, rows };
+    return { columns, rows: list.map((item: any) => columns.map((k) => item?.[k])) };
   }
 
   render() {
-    const src = (this.data || this.textContent || "").trim();
-    const parsed = safeParseJSON(src);
-    const tbl = this.normalizeData(parsed);
-    if (tbl) {
-      return html`<div class="outer-wrap"><table>
-        <thead><tr>${tbl.columns.map((c: string) => html`<th>${c}</th>`)}</tr></thead>
-        <tbody>${tbl.rows.map((r: any[]) => html`<tr>${(Array.isArray(r) ? r : []).map((c) => html`<td>${c}</td>`)}</tr>`)}</tbody>
-      </table></div>`;
-    }
-    return html`<div class="outer-wrap" style="padding:24px"><slot></slot></div>`;
+    const table = this.toTable(payloadOf(this));
+    if (!table) return html`<div class="surface empty"><slot></slot></div>`;
+    const isNum = (v: any) => typeof v === "number" || (typeof v === "string" && /^[-+]?[\d,.]+\s*[%kmbt]?$/i.test(v.trim()));
+    return html`
+      <div class="surface wrap">
+        <div class="scroll-x">
+          <table>
+            <thead><tr>${table.columns.map((c) => html`<th>${String(c)}</th>`)}</tr></thead>
+            <tbody>
+              ${table.rows.map(
+                (row) => html`<tr>${(Array.isArray(row) ? row : []).map((cell) => html`<td class=${isNum(cell) ? "num" : ""}>${cell == null ? "" : String(cell)}</td>`)}</tr>`,
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
   }
 }
+
+/* ─── Tabs ─────────────────────────────────────────────────────────────── */
 
 class A2uiTabs extends A2uiBase {
-  static properties = { data: { type: String }, active: { type: Number } };
-  static styles = css`
-    :host { display: block; margin: 12px 0; }
-    .bar { display: flex; gap: 4px; padding: 4px; background: rgba(255, 255, 255, 0.05); border-radius: 12px; margin-bottom: 12px; backdrop-filter: blur(24px); border: 1px solid rgba(255, 255, 255, 0.1); overflow-x: auto; -webkit-overflow-scrolling: touch; }
-    .tab { flex: 1; min-width: fit-content; padding: 8px 12px; border-radius: 8px; border: none; background: transparent; color: rgba(255, 255, 255, 0.5); font-size: 13px; font-weight: 800; cursor: pointer; transition: all 0.5s ease; min-height: 44px; display: flex; align-items: center; justify-content: center; }
-    .tab:hover { color: #ffffff; background: rgba(255, 255, 255, 0.08); }
-    .tab.active { background: rgba(255, 255, 255, 0.12); color: #a5b4fc; box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3); }
-    .content-area { padding: 16px 20px; background: rgba(255, 255, 255, 0.05); border-radius: 16px; border: 1px solid rgba(255, 255, 255, 0.08); font-size: 14px; line-height: 1.6; color: #e2e8f0; min-height: 100px; backdrop-filter: blur(32px); white-space: pre-wrap; }
-    @media (prefers-color-scheme: dark) { 
-      .bar { background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.08); } 
-      .tab { color: rgba(255, 255, 255, 0.5); } 
-      .tab:hover { color: #ffffff; } 
-      .tab.active { background: rgba(255, 255, 255, 0.12); color: #a5b4fc; } 
-      .content-area { background: rgba(15, 23, 42, 0.45); border-color: rgba(255, 255, 255, 0.06); color: #e2e8f0; } 
-    }
-    
-    @media (max-width: 768px) {
-      .bar { flex-wrap: nowrap; }
-      .tab { padding: 10px 16px; font-size: 12px; white-space: nowrap; }
-      .content-area { padding: 14px 16px; font-size: 13px; }
-    }
-    
-    @media (max-width: 375px) {
-      .tab { padding: 8px 12px; font-size: 11px; }
-      .content-area { padding: 12px 14px; font-size: 12px; }
-    }
-  `;
+  static properties = { data: { type: String }, active: { state: true } };
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      .bar { display: flex; gap: 4px; padding: 4px; margin-bottom: 10px; border-radius: var(--a2-radius-md, 14px); }
+      .tab {
+        all: unset; box-sizing: border-box; flex: 1 0 auto; min-height: 38px; padding: 8px 14px;
+        border-radius: calc(var(--a2-radius-md, 14px) - 4px); text-align: center; cursor: pointer;
+        font-size: 13px; font-weight: 600; color: var(--a2-text-muted, #94a3b8); white-space: nowrap;
+        transition: background 0.2s ease, color 0.2s ease;
+      }
+      .tab:focus-visible { outline: 2px solid var(--a2-primary, #a5b4fc); outline-offset: -2px; }
+      .tab.active { background: rgba(129, 140, 248, 0.16); color: var(--a2-text-title, #f8fafc); box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.3); }
+      @media (hover: hover) { .tab:not(.active):hover { color: var(--a2-text-title, #f8fafc); background: var(--a2-hover, rgba(255, 255, 255, 0.04)); } }
+      .panel { padding: 16px 18px; font-size: 14.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+    `,
+  ];
   declare data: string | undefined;
   declare active: number;
-  constructor() { super(); this.active = 0; }
+
+  constructor() {
+    super();
+    this.active = 0;
+  }
+
+  /**
+   * Accepts {tabItems:[{title, content}]} or [{tabA: "...", tabB: "..."}].
+   */
+  private items(): { title: string; content: string }[] {
+    const parsed = payloadOf(this);
+    if (Array.isArray(parsed?.tabItems)) {
+      return parsed.tabItems.map((it: any) => ({ title: String(it?.title || "Tab"), content: String(it?.content || it?.child || "") }));
+    }
+    if (Array.isArray(parsed) && parsed[0] && typeof parsed[0] === "object") {
+      return Object.keys(parsed[0]).map((k) => ({ title: k, content: String(parsed[0][k]) }));
+    }
+    return [];
+  }
+
   render() {
-    const src = (this.data || this.textContent || "").trim();
-    const parsed = safeParseJSON(src);
-    const items: { title: string; content: string }[] = Array.isArray(parsed?.tabItems)
-      ? parsed.tabItems.map((it: any) => ({ title: String(it?.title || "Tab"), content: String(it?.content || it?.child || "") }))
-      : (Array.isArray(parsed) ? (typeof parsed[0] === 'object' ? Object.keys(parsed[0]).map(k => ({ title: k, content: String(parsed[0][k]) })) : []) : []);
-    
-    // Fallback logic if parsing failed or items is empty but we have content
-    if (items.length === 0) return html`<div class="content-area"><slot></slot></div>`;
-    
+    const items = this.items();
+    if (!items.length) return html`<div class="surface panel"><slot></slot></div>`;
     const idx = Math.max(0, Math.min(items.length - 1, this.active));
     return html`
-      <div class="bar">${items.map((it, i) => html`<button class="tab ${i === idx ? "active" : ""}" @click=${() => { this.active = i; this.requestUpdate(); }}>${it.title}</button>`)}</div>
-      <div class="content-area">${items[idx]?.content}</div>
+      <div class="surface bar scroll-x" role="tablist">
+        ${items.map(
+          (it, i) => html`<button class="tab ${i === idx ? "active" : ""}" role="tab" aria-selected=${i === idx} @click=${() => (this.active = i)}>${it.title}</button>`,
+        )}
+      </div>
+      <div class="surface panel" role="tabpanel">${items[idx].content}</div>
     `;
   }
 }
 
+/* ─── Code ─────────────────────────────────────────────────────────────── */
+
 class A2uiCode extends A2uiBase {
-  static properties = { language: { type: String } };
-  static styles = css`
-    :host { display: block; margin: 28px 0; border-radius: 28px; overflow: hidden; box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.15); transition: transform 0.3s ease; }
-    :host(:hover) { transform: translateY(-2px); }
-    .header { 
-      background: rgba(15, 23, 42, 0.8); backdrop-filter: blur(12px);
-      color: #94a3b8; padding: 14px 28px; font-size: 10px; font-weight: 800;
-      text-transform: uppercase; letter-spacing: 0.1em;
-      border-bottom: 1px solid rgba(255,255,255,0.06); display: flex; 
-      justify-content: space-between; align-items: center; 
-    }
-    .lang-badge { padding: 5px 12px; border-radius: 8px; background: rgba(165, 180, 252, 0.1); color: #a5b4fc; }
-    pre { 
-      background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(40px); padding: 28px; margin: 0; 
-      overflow: auto; font-size: 14px; line-height: 1.7; 
-      border: 1px solid rgba(255, 255, 255, 0.08); border-top: none;
-      -webkit-overflow-scrolling: touch;
-      scrollbar-width: thin;
-      scrollbar-color: rgba(165, 180, 252, 0.3) rgba(255, 255, 255, 0.05);
-    }
-    pre::-webkit-scrollbar { height: 8px; width: 8px; }
-    pre::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.05); }
-    pre::-webkit-scrollbar-thumb { background: rgba(165, 180, 252, 0.3); border-radius: 4px; }
-    pre::-webkit-scrollbar-thumb:hover { background: rgba(165, 180, 252, 0.5); }
-    code { font-family: "JetBrains Mono", ui-monospace, monospace; color: #e2e8f0; }
-    @media (prefers-color-scheme: dark) {
-      .header { background: rgba(15, 23, 42, 0.8); color: #94a3b8; border-bottom-color: rgba(255,255,255,0.06); }
-      .lang-badge { background: rgba(165, 180, 252, 0.1); color: #a5b4fc; }
-      pre { background: rgba(15, 23, 42, 0.6); border-color: rgba(255, 255, 255, 0.08); }
-      code { color: #e2e8f0; }
-    }
-    
-    @media (max-width: 768px) {
-      :host { margin: 20px 0; border-radius: 20px; }
-      .header { padding: 12px 20px; font-size: 9px; }
-      .lang-badge { padding: 4px 10px; font-size: 10px; }
-      pre { padding: 20px; font-size: 13px; }
-    }
-    
-    @media (max-width: 375px) {
-      :host { margin: 16px 0; border-radius: 16px; }
-      .header { padding: 10px 16px; }
-      pre { padding: 16px; font-size: 12px; }
-    }
-  `;
+  static properties = { language: { type: String }, copied: { state: true } };
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      /* Code stays dark in both themes, so its colors are fixed rather than themed. */
+      .wrap { overflow: hidden; background: #0b0b14; border-color: rgba(255, 255, 255, 0.08); }
+      .head {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        padding: 8px 10px 8px 16px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.03);
+      }
+      .lang { font-family: var(--a2-font-mono, ui-monospace, monospace); font-size: 12px; color: #a5b4fc; text-transform: lowercase; }
+      button.copy {
+        all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+        height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 600; color: #94a3b8;
+      }
+      button.copy:focus-visible { outline: 2px solid var(--a2-primary, #a5b4fc); }
+      @media (hover: hover) { button.copy:hover { background: rgba(255, 255, 255, 0.07); color: #f8fafc; } }
+      pre {
+        margin: 0; padding: 16px 18px; overflow: auto; max-height: 520px;
+        font-family: var(--a2-font-mono, ui-monospace, monospace); font-size: 13.5px; line-height: 1.65;
+        color: #e2e8f0; tab-size: 2; -webkit-overflow-scrolling: touch;
+      }
+      @media (max-width: 640px) { pre { font-size: 12.5px; padding: 14px; } }
+    `,
+  ];
   declare language: string | undefined;
+  declare copied: boolean;
+
+  /**
+   * Copies the code to the clipboard (falls back to a hidden textarea on older Safari).
+   */
+  private async copy(code: string) {
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = code;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    this.copied = true;
+    setTimeout(() => (this.copied = false), 1600);
+  }
+
   render() {
+    const code = (this.textContent || "").replace(/\u200b/g, "").replace(/^\n+|\s+$/g, "");
     return html`
-      <div class="header">
-        <span class="lang-badge">${this.language || "source"}</span>
-        <span style="opacity:0.6">${(this.textContent || "").length} bytes</span>
+      <div class="surface wrap">
+        <div class="head">
+          <span class="lang">${this.language || "code"}</span>
+          <button class="copy" @click=${() => this.copy(code)} aria-label="Copy code">${this.copied ? "Copied ✓" : "Copy"}</button>
+        </div>
+        <pre><code>${code}</code></pre>
       </div>
-      <pre><code>${(this.textContent || "").trim()}</code></pre>
     `;
   }
 }
+
+/* ─── List ─────────────────────────────────────────────────────────────── */
 
 class A2uiList extends A2uiBase {
   static properties = { items: { type: Array }, data: { type: String } };
-  static styles = css`
-    :host { display: block; margin: 12px 0; }
-    ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
-    li { display: flex; align-items: flex-start; gap: 12px; padding: 12px 16px; background: rgba(255, 255, 255, 0.05); border-radius: 16px; border: 1px solid rgba(255, 255, 255, 0.08); font-size: 14px; color: #cbd5e1; backdrop-filter: blur(24px); transition: all 0.5s ease; }
-    li:hover { background: rgba(255, 255, 255, 0.12); transform: translateX(8px); }
-    @media (prefers-color-scheme: dark) { li { background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.08); color: #cbd5e1; } }
-    
-    @media (max-width: 768px) {
-      ul { gap: 6px; }
-      li { padding: 10px 14px; font-size: 13px; border-radius: 14px; gap: 10px; }
-      li:hover { transform: translateX(4px); }
-    }
-    
-    @media (max-width: 375px) {
-      li { padding: 8px 12px; font-size: 12px; border-radius: 12px; }
-    }
-  `;
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      ul { list-style: none; margin: 0; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+      li { display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; border-radius: 12px; font-size: 14.5px; line-height: 1.6; }
+      li + li { border-top: 1px solid var(--a2-hairline, rgba(255, 255, 255, 0.04)); }
+      .dot { flex: none; width: 7px; height: 7px; margin-top: 9px; border-radius: 50%; background: linear-gradient(135deg, var(--a2-primary, #a5b4fc), var(--a2-secondary, #a855f7)); }
+    `,
+  ];
   declare items: any[] | undefined;
   declare data: string | undefined;
   render() {
-    const src = (this.data || this.textContent || "").trim();
-    const parsed = safeParseJSON(src);
-    const resolvedItems = Array.isArray(this.items) ? this.items : (Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.items) ? parsed.items : null));
-    if (resolvedItems && resolvedItems.length > 0) return html`<ul>${resolvedItems.map((it: any) => html`<li><span style="color:#4f46e5">✦</span> <span>${String(it)}</span></li>`)}</ul>`;
-    return html`<ul><slot></slot></ul>`;
+    const items = Array.isArray(this.items) ? this.items : pickArray(payloadOf(this), ["items"]);
+    if (!items.length) return html`<ul class="surface"><slot></slot></ul>`;
+    return html`<ul class="surface">${items.map((it) => html`<li><span class="dot"></span><span>${typeof it === "object" ? JSON.stringify(it) : String(it)}</span></li>`)}</ul>`;
   }
 }
 
+/* ─── Image ────────────────────────────────────────────────────────────── */
+
 class A2uiImage extends A2uiBase {
-  static styles = css`
-    :host { display: block; margin: 28px 0; overflow: hidden; border-radius: 28px; box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.25); position: relative; }
-    .image-container { position: relative; width: 100%; background: rgba(0,0,0,0.05); border: 1px solid rgba(255, 255, 255, 0.08); }
-    .image-container.hero { min-height: 400px; }
-    .image-container.thumbnail { min-height: 150px; max-height: 200px; }
-    .image-container.icon { min-height: 64px; max-height: 100px; }
-    .image-container.content { min-height: 200px; max-height: 400px; }
-    
-    img { width: 100%; height: 100%; display: block; }
-    img.cover { object-fit: cover; }
-    img.contain { object-fit: contain; }
-    img.fill { object-fit: fill; }
-    
-    .loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(15, 23, 42, 0.6); color: white; }
-    .error-wrap { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(15, 23, 42, 0.9); color: white; padding: 20px; text-align: center; gap: 12px; }
-    .error-icon { font-size: 48px; opacity: 0.5; }
-    
-    @media (prefers-color-scheme: dark) { 
-      .image-container { background: rgba(0,0,0,0.3); border-color: rgba(255, 255, 255, 0.08); } 
+  static properties = { state: { state: true } };
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      figure { position: relative; margin: 0; overflow: hidden; min-height: 120px; background: var(--a2-zebra, rgba(255, 255, 255, 0.03)); }
+      figure.hero { aspect-ratio: 16 / 9; }
+      figure.content { max-height: 440px; }
+      figure.thumbnail { max-width: 320px; max-height: 220px; }
+      figure.icon { max-width: 96px; min-height: 64px; }
+      img { display: block; width: 100%; height: 100%; max-height: inherit; opacity: 0; transition: opacity 0.35s ease; }
+      img.loaded { opacity: 1; }
+      img.cover { object-fit: cover; }
+      img.contain { object-fit: contain; }
+      img.fill { object-fit: fill; }
+      .skeleton {
+        position: absolute; inset: 0;
+        background: linear-gradient(90deg, var(--a2-zebra, rgba(255, 255, 255, 0.03)) 0%, var(--a2-track, rgba(255, 255, 255, 0.08)) 50%, var(--a2-zebra, rgba(255, 255, 255, 0.03)) 100%);
+        background-size: 200% 100%; animation: sk 1.4s linear infinite;
+      }
+      .error { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; font-size: 13px; color: var(--a2-text-muted, #94a3b8); text-align: center; }
+      @keyframes sk { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+    `,
+  ];
+  declare state: "loading" | "loaded" | "error";
+  private lastUrl = "";
+
+  constructor() {
+    super();
+    this.state = "loading";
+  }
+
+  protected willUpdate(changed: PropertyValues) {
+    super.willUpdate(changed);
+    const url = this.imageUrl();
+    if (url !== this.lastUrl) {
+      this.lastUrl = url;
+      this.state = "loading";
     }
-    
-    @media (max-width: 768px) {
-      :host { margin: 20px 0; border-radius: 20px; }
-      .image-container.hero { min-height: 250px; }
-      .image-container.thumbnail { min-height: 120px; max-height: 150px; }
-      .image-container.content { min-height: 150px; max-height: 300px; }
-    }
-    
-    @media (max-width: 375px) {
-      :host { margin: 16px 0; border-radius: 16px; }
-      .image-container.hero { min-height: 200px; }
-      .image-container.thumbnail { min-height: 100px; max-height: 120px; }
-    }
-  `;
+  }
+
+  /**
+   * Image URL from {component:{Image:{url:{literalString}}}} or a plain {url}.
+   */
+  private imageUrl(): string {
+    const parsed = safeParseJSON((this.textContent || "").trim());
+    const image = parsed?.component?.Image || parsed?.Image || parsed;
+    return String(image?.url?.literalString || image?.url || "");
+  }
+
   render() {
-    const src = (this.textContent || "").trim();
-    console.log('[A2uiImage] Raw source:', src);
-    console.log('[A2uiImage] Source length:', src.length);
-    const parsed = safeParseJSON(src);
-    console.log('[A2uiImage] Parsed JSON:', parsed);
-    const imageUrl = parsed?.component?.Image?.url?.literalString;
-    console.log('[A2uiImage] Image URL:', imageUrl);
-    const fit = parsed?.component?.Image?.fit || "cover";
-    const usageHint = parsed?.component?.Image?.usageHint || "content";
-    
-    if (!imageUrl) {
-      console.error('[A2uiImage] No valid image URL found in data');
-      return html`<div class="image-container ${usageHint}"><div class="error-wrap"><div class="error-icon">🖼️</div><div>No valid image URL provided</div></div></div>`;
-    }
-    
+    const parsed = safeParseJSON((this.textContent || "").trim());
+    const image = parsed?.component?.Image || parsed?.Image || parsed || {};
+    const url = this.imageUrl();
+    const fit = ["cover", "contain", "fill"].includes(image.fit) ? image.fit : "cover";
+    const hint = ["hero", "content", "thumbnail", "icon"].includes(image.usageHint) ? image.usageHint : "content";
+    if (!url) return html`<figure class="surface ${hint}"><div class="error">No image URL provided</div></figure>`;
     return html`
-      <div class="image-container ${usageHint}">
-        <img 
-          src="${imageUrl}" 
-          alt="Image" 
-          class="${fit}" 
-          loading="lazy" 
-          crossorigin="anonymous"
-          @load=${() => console.log('[A2uiImage] Image loaded successfully:', imageUrl)}
-          @error=${(e: Event) => {
-            console.error('[A2uiImage] Failed to load image:', imageUrl, e);
-            const target = e.target as HTMLImageElement;
-            target.style.display = 'none';
-            const container = target.parentElement;
-            if (container) {
-              container.innerHTML = '<div class="error-wrap"><div class="error-icon">⚠️</div><div>Failed to load image</div></div>';
-            }
-          }} 
-        />
-      </div>
+      <figure class="surface ${hint}">
+        ${this.state === "loading" ? html`<div class="skeleton"></div>` : nothing}
+        ${this.state === "error"
+          ? html`<div class="error">This image could not be loaded</div>`
+          : html`<img
+              src=${url}
+              alt=${image.alt || "Image"}
+              class="${fit} ${this.state === "loaded" ? "loaded" : ""}"
+              loading="lazy"
+              decoding="async"
+              referrerpolicy="no-referrer"
+              @load=${() => (this.state = "loaded")}
+              @error=${() => (this.state = "error")}
+            />`}
+      </figure>
     `;
   }
 }
+
+/* ─── Video ────────────────────────────────────────────────────────────── */
 
 class A2uiVideo extends A2uiBase {
   static properties = { data: { type: String } };
-  static styles = css`
-    :host { display: block; margin: 28px 0; overflow: hidden; border-radius: 28px; box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.25); position: relative; }
-    .aspect-ratio-wrap { position: relative; width: 100%; padding-top: 56.25%; background: rgba(0,0,0,0.4); }
-    iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: none; }
-    .error-wrap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(15, 23, 42, 0.9); color: white; padding: 20px; text-align: center; }
-  `;
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      .frame { position: relative; overflow: hidden; aspect-ratio: 16 / 9; background: #000; }
+      iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+    `,
+  ];
   declare data: string | undefined;
   render() {
-    const src = (this.data || this.textContent || "").trim();
-    const parsed = safeParseJSON(src);
-    const videoUrl = parsed?.component?.Video?.url?.literalString;
-    if (!videoUrl) {
-      return html`<div class="aspect-ratio-wrap"><div class="error-wrap">No valid video URL provided</div></div>`;
-    }
+    const parsed = payloadOf(this);
+    const url = String(parsed?.component?.Video?.url?.literalString || parsed?.url || "");
+    if (!url) return html`<div class="surface empty">No video URL provided</div>`;
     return html`
-      <div class="aspect-ratio-wrap">
-        <iframe src="${videoUrl}" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+      <div class="surface frame">
+        <iframe
+          src=${url}
+          title="Embedded video"
+          loading="lazy"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowfullscreen
+        ></iframe>
       </div>
     `;
   }
+}
+
+/* ─── Chart ────────────────────────────────────────────────────────────── */
+
+interface ChartPoint {
+  label: string;
+  value: number;
 }
 
 class A2uiChart extends A2uiBase {
   static properties = { data: { type: String } };
-  static styles = css`
-    :host { display: block; margin: 20px 0; }
-    .wrap {
-      background: linear-gradient(135deg, rgba(99, 102, 241, 0.04), rgba(168, 85, 247, 0.03));
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 22px; padding: 20px;
-      backdrop-filter: blur(24px);
-      box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.25);
-    }
-    .header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
-    .title { font-size: 15px; font-weight: 800; color: #f8fafc; letter-spacing: -0.01em; }
-    .subtitle { font-size: 11px; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.1em; }
-    .axes { display: grid; grid-template-columns: repeat(var(--count), minmax(0, 1fr)); gap: 10px; align-items: end; height: 220px; }
-    .bar-col { display: flex; flex-direction: column; align-items: center; gap: 8px; height: 100%; justify-content: flex-end; }
-    .bar {
-      width: 100%; border-radius: 10px 10px 6px 6px;
-      background: linear-gradient(180deg, #818cf8, #6366f1 50%, #4f46e5);
-      min-height: 2px;
-      box-shadow: 0 4px 12px -4px rgba(99, 102, 241, 0.5);
-      transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
-      position: relative;
-    }
-    .bar-col:hover .bar { background: linear-gradient(180deg, #a5b4fc, #818cf8 50%, #6366f1); transform: translateY(-2px); }
-    .label { font-size: 11px; color: #cbd5e1; text-align: center; word-break: break-word; line-height: 1.3; }
-    .value { font-size: 10px; color: #a5b4fc; font-weight: 700; }
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      .card { padding: 18px 18px 14px; }
+      .head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 16px; }
+      .title { font-size: 15px; font-weight: 650; color: var(--a2-text-title, #f8fafc); letter-spacing: -0.01em; }
+      .subtitle { font-size: 12px; color: var(--a2-text-muted, #94a3b8); }
 
-    /* Line / area */
-    .plot-wrap { position: relative; height: 220px; }
-    svg { width: 100%; height: 100%; overflow: visible; }
-    .grid-line { stroke: rgba(148, 163, 184, 0.15); stroke-width: 1; stroke-dasharray: 3 3; }
-    .line-path { fill: none; stroke: url(#lineGradient); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 4px 12px rgba(34, 211, 238, 0.4)); }
-    .area-path { fill: url(#areaGradient); stroke: none; opacity: 0.85; }
-    .data-point { fill: #22d3ee; stroke: white; stroke-width: 1.5; transition: r 0.2s ease; }
-    .data-point:hover { r: 6; }
-    .xlabels { display: grid; grid-template-columns: repeat(var(--count), minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+      /* Bar */
+      .bars { display: grid; grid-template-columns: repeat(var(--count), minmax(44px, 1fr)); gap: 10px; align-items: end; height: 220px; min-width: calc(var(--count) * 54px); }
+      .col { height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 6px; min-width: 0; }
+      .bar {
+        width: 100%; max-width: 56px; min-height: 3px; border-radius: 8px 8px 4px 4px;
+        background: linear-gradient(180deg, var(--c, #818cf8), color-mix(in srgb, var(--c, #818cf8) 55%, transparent));
+        transition: filter 0.2s ease;
+      }
+      @media (hover: hover) { .col:hover .bar { filter: brightness(1.2); } }
+      .val { font-size: 11px; font-weight: 650; color: var(--a2-text-title, #f8fafc); font-variant-numeric: tabular-nums; }
+      .xl { display: grid; grid-template-columns: repeat(var(--count), minmax(44px, 1fr)); gap: 10px; margin-top: 8px; min-width: calc(var(--count) * 54px); }
+      .xl span { font-size: 11px; color: var(--a2-text-muted, #94a3b8); text-align: center; line-height: 1.3; overflow-wrap: anywhere; }
 
-    /* Pie / donut */
-    .pie-wrap { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
-    .pie-svg { width: 200px; height: 200px; flex-shrink: 0; filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.3)); }
-    .pie-legend { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 140px; }
-    .legend-item { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 10px; transition: background 0.2s ease; }
-    .legend-item:hover { background: rgba(255, 255, 255, 0.04); }
-    .legend-swatch { width: 12px; height: 12px; border-radius: 4px; flex-shrink: 0; }
-    .legend-text { display: flex; justify-content: space-between; flex: 1; gap: 12px; align-items: baseline; min-width: 0; }
-    .legend-label { font-size: 12px; color: #e2e8f0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .legend-value { font-size: 11px; color: #94a3b8; font-weight: 700; flex-shrink: 0; }
-    .center-text { fill: #f8fafc; font-weight: 900; font-size: 28px; text-anchor: middle; dominant-baseline: central; }
-    .center-sub { fill: #94a3b8; font-size: 10px; text-anchor: middle; dominant-baseline: central; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; }
-    .pie-slice { transition: transform 0.3s ease; transform-origin: 100px 100px; }
-    .pie-slice:hover { transform: scale(1.04); }
+      /* Line / area */
+      .plot { position: relative; height: 220px; }
+      .plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+      .grid line { stroke: rgba(148, 163, 184, 0.14); stroke-width: 1; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
+      .line { fill: none; stroke: url(#a2-line); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+      .area { fill: url(#a2-area); }
+      .pt {
+        position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%;
+        background: #22d3ee; box-shadow: 0 0 0 2px var(--a2-gap, #0b0b14), 0 0 10px rgba(34, 211, 238, 0.6);
+      }
+      .lx { display: flex; justify-content: space-between; gap: 6px; margin-top: 10px; }
+      .lx span { flex: 1; font-size: 11px; color: var(--a2-text-muted, #94a3b8); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .lx span:first-child { text-align: left; }
+      .lx span:last-child { text-align: right; }
 
-    @media (max-width: 768px) {
-      .wrap { padding: 16px; border-radius: 18px; }
-      .axes { height: 180px; gap: 6px; }
-      .plot-wrap { height: 180px; }
-      .pie-wrap { gap: 16px; flex-direction: column; align-items: stretch; }
-      .pie-svg { width: 100%; max-width: 220px; height: auto; aspect-ratio: 1; align-self: center; }
-      .label { font-size: 10px; }
-    }
-  `;
+      /* Pie / donut */
+      .pie { display: flex; flex-wrap: wrap; align-items: center; gap: 20px 28px; }
+      .pie svg { flex: none; width: 190px; height: 190px; }
+      .slice { transition: opacity 0.2s ease; }
+      @media (hover: hover) { .pie svg:hover .slice { opacity: 0.55; } .pie svg .slice:hover { opacity: 1; } }
+      .center { fill: var(--a2-text-title, #f8fafc); font-size: 24px; font-weight: 700; text-anchor: middle; dominant-baseline: central; }
+      .center-sub { fill: var(--a2-text-muted, #94a3b8); font-size: 10px; font-weight: 600; letter-spacing: 0.12em; text-anchor: middle; dominant-baseline: central; }
+      .legend { flex: 1; min-width: 180px; display: flex; flex-direction: column; gap: 4px; }
+      .li { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; font-size: 13px; }
+      .sw { flex: none; width: 10px; height: 10px; border-radius: 3px; }
+      .ll { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--a2-text-main, #e2e8f0); }
+      .lv { flex: none; color: var(--a2-text-muted, #94a3b8); font-variant-numeric: tabular-nums; }
+
+      @media (max-width: 640px) {
+        .card { padding: 14px 12px 12px; }
+        .bars, .plot { height: 180px; }
+        .pie { justify-content: center; }
+        .pie svg { width: 170px; height: 170px; }
+      }
+    `,
+  ];
   declare data: string | undefined;
 
-  /**
-   * Render bar chart
-   */
-  private renderBar(points: any[], maxValue: number, count: string, title: string, subtitle: string) {
+  private renderBar(points: ChartPoint[], max: number) {
+    const count = `--count:${points.length}`;
     return html`
-      <div class="wrap" style=${`--count:${count}`}>
-        <div class="header"><div class="title">${title}</div>${subtitle ? html`<div class="subtitle">${subtitle}</div>` : ""}</div>
-        <div class="axes">
-          ${points.map((p: any) => {
-            const v = coerceToNumber(p?.value);
-            const h = `${Math.max(2, Math.round((v / maxValue) * 100))}%`;
-            return html`
-              <div class="bar-col">
-                <div class="value">${v}</div>
-                <div class="bar" style=${`height:${h}`}></div>
-                <div class="label">${String(p?.label || "")}</div>
-              </div>
-            `;
-          })}
+      <div class="scroll-x">
+        <div class="bars" style=${count}>
+          ${points.map(
+            (p, i) => html`<div class="col" title="${p.label}: ${p.value}">
+              <span class="val">${formatCompact(p.value)}</span>
+              <div class="bar" style="height:${Math.max(1.5, (Math.max(p.value, 0) / max) * 100)}%;--c:${PALETTE[i % PALETTE.length]}"></div>
+            </div>`,
+          )}
         </div>
+        <div class="xl" style=${count}>${points.map((p) => html`<span>${p.label}</span>`)}</div>
       </div>
     `;
   }
 
   /**
-   * Render line OR area (worm/sparkline) chart. SVG with optional fill.
+   * Line/area chart. The SVG stretches (preserveAspectRatio=none) with non-scaling strokes;
+   * points are HTML dots placed in % so they stay round at any width.
    */
-  private renderLineOrArea(points: any[], maxValue: number, count: string, title: string, subtitle: string, area: boolean) {
-    const width = 1000;
-    const height = 220;
-    const padTop = 10, padBottom = 10;
-    const innerH = height - padTop - padBottom;
-    const xStep = points.length > 1 ? width / (points.length - 1) : width;
-    const xy = points.map((p: any, idx: number) => {
-      const x = points.length > 1 ? idx * xStep : width / 2;
-      const y = padTop + (innerH - (coerceToNumber(p?.value) / maxValue) * innerH);
-      return { x, y, v: coerceToNumber(p?.value), label: String(p?.label || "") };
-    });
-    const linePoints = xy.map(p => `${p.x},${p.y}`).join(" ");
-    const areaPath = `M ${xy[0].x},${height} L ${xy.map(p => `${p.x},${p.y}`).join(" L ")} L ${xy[xy.length - 1].x},${height} Z`;
-
+  private renderLine(points: ChartPoint[], max: number, min: number, area: boolean) {
+    const span = max - min || 1;
+    const xy = points.map((p, i) => ({
+      x: points.length > 1 ? (i / (points.length - 1)) * 100 : 50,
+      y: 6 + (1 - (p.value - min) / span) * 88,
+      p,
+    }));
+    const line = xy.map((d) => `${d.x},${d.y}`).join(" ");
+    const areaPath = `M ${xy[0].x},100 L ${xy.map((d) => `${d.x},${d.y}`).join(" L ")} L ${xy[xy.length - 1].x},100 Z`;
+    const labelStep = Math.max(1, Math.ceil(points.length / 6));
     return html`
-      <div class="wrap" style=${`--count:${count}`}>
-        <div class="header"><div class="title">${title}</div>${subtitle ? html`<div class="subtitle">${subtitle}</div>` : ""}</div>
-        <div class="plot-wrap">
-          <svg viewBox="0 0 1000 220" preserveAspectRatio="none">
-            <defs>
-              <linearGradient id="lineGradient" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stop-color="#818cf8" />
-                <stop offset="50%" stop-color="#22d3ee" />
-                <stop offset="100%" stop-color="#a855f7" />
-              </linearGradient>
-              <linearGradient id="areaGradient" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.5" />
-                <stop offset="100%" stop-color="#6366f1" stop-opacity="0.05" />
-              </linearGradient>
-            </defs>
-            <line class="grid-line" x1="0" y1="${padTop}" x2="1000" y2="${padTop}"></line>
-            <line class="grid-line" x1="0" y1="${padTop + innerH / 2}" x2="1000" y2="${padTop + innerH / 2}"></line>
-            <line class="grid-line" x1="0" y1="${height - padBottom}" x2="1000" y2="${height - padBottom}"></line>
-            ${area ? html`<path class="area-path" d="${areaPath}"></path>` : ""}
-            <polyline class="line-path" points="${linePoints}"></polyline>
-            ${xy.map(p => html`<circle class="data-point" cx="${p.x}" cy="${p.y}" r="4"><title>${p.label}: ${p.v}</title></circle>`)}
-          </svg>
-        </div>
-        <div class="xlabels">
-          ${points.map((p: any) => html`<div class="label">${String(p?.label || "")}</div>`)}
-        </div>
+      <div class="plot">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="a2-line" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#818cf8" />
+              <stop offset="55%" stop-color="#22d3ee" />
+              <stop offset="100%" stop-color="#c084fc" />
+            </linearGradient>
+            <linearGradient id="a2-area" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.35" />
+              <stop offset="100%" stop-color="#6366f1" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+          <g class="grid"><line x1="0" y1="6" x2="100" y2="6"></line><line x1="0" y1="50" x2="100" y2="50"></line><line x1="0" y1="94" x2="100" y2="94"></line></g>
+          ${area ? svg`<path class="area" d=${areaPath}></path>` : nothing}
+          <polyline class="line" points=${line}></polyline>
+        </svg>
+        ${xy.map((d) => html`<span class="pt" style="left:${d.x}%;top:${d.y}%" title="${d.p.label}: ${d.p.value}"></span>`)}
       </div>
+      <div class="lx">${points.map((p, i) => (i % labelStep === 0 || i === points.length - 1 ? html`<span>${p.label}</span>` : nothing))}</div>
     `;
   }
 
-  /**
-   * Render pie OR donut chart.
-   */
-  private renderPieOrDonut(points: any[], title: string, subtitle: string, donut: boolean) {
-    const palette = ["#6366f1", "#22d3ee", "#a855f7", "#ec4899", "#f59e0b", "#10b981", "#3b82f6", "#84cc16", "#f43f5e", "#8b5cf6"];
-    const total = points.reduce((sum, p) => sum + coerceToNumber(p?.value), 0) || 1;
-
-    const cx = 100, cy = 100, r = 90, innerR = 56;
-    let cursor = -Math.PI / 2; // start at top
-
-    const slices = points.map((p: any, idx: number) => {
-      const v = coerceToNumber(p?.value);
-      const fraction = v / total;
-      const angle = fraction * Math.PI * 2;
-      const start = cursor;
-      const end = cursor + angle;
-      cursor = end;
-
-      const x1 = cx + Math.cos(start) * r;
-      const y1 = cy + Math.sin(start) * r;
-      const x2 = cx + Math.cos(end) * r;
-      const y2 = cy + Math.sin(end) * r;
-      const largeArc = angle > Math.PI ? 1 : 0;
-      const color = palette[idx % palette.length];
-
-      let pathD: string;
-      if (donut) {
-        const ix1 = cx + Math.cos(end) * innerR;
-        const iy1 = cy + Math.sin(end) * innerR;
-        const ix2 = cx + Math.cos(start) * innerR;
-        const iy2 = cy + Math.sin(start) * innerR;
-        pathD = `M ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} L ${ix1} ${iy1} A ${innerR} ${innerR} 0 ${largeArc} 0 ${ix2} ${iy2} Z`;
-      } else {
-        pathD = `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
-      }
-
-      return { pathD, color, label: String(p?.label || ""), value: v, pct: Math.round(fraction * 100) };
+  private renderPie(points: ChartPoint[], donut: boolean) {
+    const total = points.reduce((sum, p) => sum + Math.max(p.value, 0), 0) || 1;
+    const cx = 100, cy = 100, r = 92, ir = 58;
+    let angle = -Math.PI / 2;
+    const slices = points.map((p, i) => {
+      const fraction = Math.max(p.value, 0) / total;
+      const sweep = Math.min(fraction * Math.PI * 2, Math.PI * 2 - 1e-4);
+      const a0 = angle;
+      const a1 = angle + sweep;
+      angle = a1;
+      const large = sweep > Math.PI ? 1 : 0;
+      const [x0, y0, x1, y1] = [cx + Math.cos(a0) * r, cy + Math.sin(a0) * r, cx + Math.cos(a1) * r, cy + Math.sin(a1) * r];
+      const d = donut
+        ? `M ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1} L ${cx + Math.cos(a1) * ir} ${cy + Math.sin(a1) * ir} A ${ir} ${ir} 0 ${large} 0 ${cx + Math.cos(a0) * ir} ${cy + Math.sin(a0) * ir} Z`
+        : `M ${cx} ${cy} L ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1} Z`;
+      return { d, color: PALETTE[i % PALETTE.length], p, pct: Math.round(fraction * 100) };
     });
-
     return html`
-      <div class="wrap">
-        <div class="header"><div class="title">${title}</div>${subtitle ? html`<div class="subtitle">${subtitle}</div>` : ""}</div>
-        <div class="pie-wrap">
-          <svg class="pie-svg" viewBox="0 0 200 200">
-            ${slices.map(s => html`<path class="pie-slice" d="${s.pathD}" fill="${s.color}" stroke="rgba(15, 23, 42, 0.6)" stroke-width="1.5"><title>${s.label}: ${s.value} (${s.pct}%)</title></path>`)}
-            ${donut ? html`
-              <text class="center-text" x="100" y="92">${total}</text>
-              <text class="center-sub" x="100" y="115">Total</text>
-            ` : ""}
-          </svg>
-          <div class="pie-legend">
-            ${slices.map(s => html`
-              <div class="legend-item">
-                <div class="legend-swatch" style=${`background:${s.color}`}></div>
-                <div class="legend-text">
-                  <span class="legend-label">${s.label}</span>
-                  <span class="legend-value">${s.value} · ${s.pct}%</span>
-                </div>
-              </div>
-            `)}
-          </div>
+      <div class="pie">
+        <svg viewBox="0 0 200 200" role="img" aria-label="Pie chart">
+          ${slices.map((s) => svg`<path class="slice" d=${s.d} fill=${s.color} stroke="var(--a2-gap, #0d0d17)" stroke-width="2"><title>${s.p.label}: ${s.p.value} (${s.pct}%)</title></path>`)}
+          ${donut ? svg`<text class="center" x="100" y="94">${formatCompact(total)}</text><text class="center-sub" x="100" y="118">TOTAL</text>` : nothing}
+        </svg>
+        <div class="legend">
+          ${slices.map(
+            (s) => html`<div class="li"><span class="sw" style="background:${s.color}"></span><span class="ll">${s.p.label}</span><span class="lv">${formatCompact(s.p.value)} · ${s.pct}%</span></div>`,
+          )}
         </div>
       </div>
     `;
   }
 
   render() {
-    const src = (this.data || this.textContent || "").trim();
-    const parsed = safeParseJSON(src);
-    const chart = parsed?.component?.Chart || parsed?.Chart || parsed;
-    const rawType = String(chart?.type || "bar").toLowerCase();
-    const allowed = new Set(["bar", "line", "area", "worm", "pie", "donut"]);
-    const chartType = allowed.has(rawType) ? rawType : "bar";
-    const title = chart?.title || "Chart";
-    const subtitle = chart?.subtitle || "";
-    const points = Array.isArray(chart?.data) ? chart.data : [];
+    const parsed = payloadOf(this);
+    const chart = parsed?.component?.Chart || parsed?.Chart || parsed || {};
+    const type = String(chart.type || "bar").toLowerCase();
+    const title = chart.title || "Chart";
+    const points: ChartPoint[] = (Array.isArray(chart.data) ? chart.data : []).map((p: any) => ({
+      label: String(p?.label ?? ""),
+      value: coerceToNumber(p?.value),
+    }));
+    const head = html`<div class="head"><span class="title">${title}</span>${chart.subtitle ? html`<span class="subtitle">${chart.subtitle}</span>` : nothing}</div>`;
+    if (!points.length) return html`<div class="surface card">${head}<div class="muted">No chart data available</div></div>`;
 
-    if (!points.length) {
-      return html`<div class="wrap"><div class="title">${title}</div><div class="label">No chart data available</div></div>`;
-    }
-
-    const values = points.map((p: any) => coerceToNumber(p?.value));
-    const maxValue = Math.max(...values, 1);
-    const count = String(points.length);
-
-    if (chartType === "pie") return this.renderPieOrDonut(points, title, subtitle, false);
-    if (chartType === "donut") return this.renderPieOrDonut(points, title, subtitle, true);
-    if (chartType === "area" || chartType === "worm") return this.renderLineOrArea(points, maxValue, count, title, subtitle, true);
-    if (chartType === "line") return this.renderLineOrArea(points, maxValue, count, title, subtitle, false);
-    return this.renderBar(points, maxValue, count, title, subtitle);
+    const values = points.map((p) => p.value);
+    const max = Math.max(...values, 0) || 1;
+    const min = Math.min(...values, 0);
+    let body;
+    if (type === "pie" || type === "donut") body = this.renderPie(points, type === "donut");
+    else if (type === "line" || type === "area" || type === "worm") body = this.renderLine(points, max, min, type !== "line");
+    else body = this.renderBar(points, max);
+    return html`<div class="surface card">${head}${body}</div>`;
   }
 }
+
+/* ─── Progress ─────────────────────────────────────────────────────────── */
 
 class A2uiProgress extends A2uiBase {
-  static properties = { value: { type: Number }, data: { type: String } };
-  static styles = css`
-    :host { display: block; margin: 28px 0; }
-    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
-    .label { font-size: 16px; font-weight: 800; color: #0f172a; }
-    .pct { font-size: 12px; font-weight: 900; color: #4f46e5; background: rgba(255, 255, 255, 0.8); padding: 5px 12px; border-radius: 9999px; }
-    .track { height: 16px; width: 100%; border-radius: 9999px; background: rgba(0, 0, 0, 0.05); overflow: hidden; position: relative; }
-    .fill { height: 100%; border-radius: 9999px; background: linear-gradient(90deg, #4f46e5, #9333ea, #ec4899); transition: width 1.5s ease; }
-    @media (prefers-color-scheme: dark) { .label { color: #f1f5f9; } .track { background: rgba(255, 255, 255, 0.1); } .pct { background: rgba(255, 255, 255, 0.1); color: #a5b4fc; } }
-    
-    @media (max-width: 768px) {
-      :host { margin: 20px 0; }
-      .header { margin-bottom: 12px; }
-      .label { font-size: 14px; }
-      .pct { font-size: 11px; padding: 4px 10px; }
-      .track { height: 14px; }
-    }
-    
-    @media (max-width: 375px) {
-      :host { margin: 16px 0; }
-      .label { font-size: 13px; }
-      .track { height: 12px; }
-    }
-  `;
-  declare value: number | undefined;
+  static properties = { value: { type: String }, data: { type: String } };
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      .card { padding: 14px 16px; }
+      .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+      .label { font-size: 14px; font-weight: 600; color: var(--a2-text-title, #f8fafc); }
+      .pct { font-size: 12px; font-weight: 700; color: var(--a2-primary, #a5b4fc); font-variant-numeric: tabular-nums; }
+      .track { height: 8px; border-radius: 999px; background: var(--a2-track, rgba(255, 255, 255, 0.07)); overflow: hidden; }
+      .fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--a2-accent, #6366f1), var(--a2-secondary, #a855f7), var(--a2-tertiary, #ec4899)); transition: width 0.8s ease; }
+    `,
+  ];
+  declare value: string | undefined;
   declare data: string | undefined;
+
+  /**
+   * Normalizes the value to 0..1 (accepts 0–1 fractions, 0–100 percents or "45%").
+   */
+  private fraction(): number {
+    const raw = this.value ?? this.data ?? "";
+    const n = parseFloat(String(raw));
+    if (!Number.isFinite(n)) return 0;
+    const f = n > 1 || String(raw).includes("%") ? n / 100 : n;
+    return Math.max(0, Math.min(1, f));
+  }
+
   render() {
-    let v = typeof this.value === "number" ? this.value : -1;
-    if (v === -1 && (this.data || this.textContent)) {
-      const src = (this.data || this.textContent || "").trim();
-      const num = parseFloat(src);
-      if (!isNaN(num)) v = num;
-    }
-    if (v === -1) v = 0.33;
-    const width = `${Math.round(Math.max(0, Math.min(1, v)) * 100)}%`;
-    return html`<div class="header"><span class="label"><slot></slot></span><span class="pct">${width}</span></div><div class="track"><div class="fill" style=${`width:${width}`}></div></div>`;
+    const pct = `${Math.round(this.fraction() * 100)}%`;
+    return html`
+      <div class="surface card" role="progressbar" aria-valuenow=${parseInt(pct)} aria-valuemin="0" aria-valuemax="100">
+        <div class="head"><span class="label"><slot></slot></span><span class="pct">${pct}</span></div>
+        <div class="track"><div class="fill" style="width:${pct}"></div></div>
+      </div>
+    `;
   }
 }
 
-/* ──────────────────────────────────────────────────────────────────────
- * NEW COMPONENTS — Stat / Timeline / Callout / Steps / Badges
- * Each component reads JSON from its `data` attribute (or text content) and
- * renders a polished, mobile-friendly visualization.
- * ─────────────────────────────────────────────────────────────────────*/
+/* ─── Stat cards ───────────────────────────────────────────────────────── */
 
 class A2uiStat extends A2uiBase {
   static properties = { data: { type: String } };
-  static styles = css`
-    :host { display: block; margin: 20px 0; }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 14px;
-    }
-    .card {
-      position: relative;
-      padding: 20px 22px;
-      border-radius: 22px;
-      background: linear-gradient(135deg, rgba(99, 102, 241, 0.08), rgba(168, 85, 247, 0.05));
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      backdrop-filter: blur(24px);
-      box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.25);
-      overflow: hidden;
-      transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.3s ease;
-    }
-    .card::before {
-      content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px;
-      background: linear-gradient(90deg, var(--c1, #6366f1), var(--c2, #ec4899));
-    }
-    .card:hover { transform: translateY(-3px); border-color: rgba(165, 180, 252, 0.25); }
-    .label { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.12em; color: #94a3b8; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; }
-    .icon { font-size: 14px; }
-    .value { font-size: 30px; font-weight: 900; color: #f8fafc; letter-spacing: -0.02em; line-height: 1.1; }
-    .row { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
-    .delta { font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
-    .delta.up { background: rgba(34, 197, 94, 0.15); color: #4ade80; }
-    .delta.down { background: rgba(244, 63, 94, 0.15); color: #fb7185; }
-    .delta.flat { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
-    .sub { font-size: 12px; color: #94a3b8; }
-    @media (max-width: 768px) {
-      .grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
-      .card { padding: 16px 18px; border-radius: 18px; }
-      .value { font-size: 24px; }
-    }
-  `;
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+      .card { position: relative; overflow: hidden; padding: 16px 18px; }
+      .card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 2px; background: linear-gradient(90deg, var(--c1), var(--c2)); }
+      .label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--a2-text-muted, #94a3b8); }
+      .value { margin-top: 8px; font-size: 28px; font-weight: 700; line-height: 1.1; letter-spacing: -0.02em; color: var(--a2-text-title, #f8fafc); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+      .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+      .delta { display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 650; }
+      .up { --tone: 52, 211, 153; }
+      .down { --tone: 251, 113, 133; }
+      .flat { --tone: 148, 163, 184; }
+      .delta { background: rgba(var(--tone), 0.14); color: color-mix(in srgb, rgb(var(--tone)), #000 var(--a2-tone-shade, 0%)); }
+      .sub { font-size: 12px; color: var(--a2-text-muted, #94a3b8); }
+      @media (max-width: 640px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .value { font-size: 22px; } .card { padding: 14px; } }
+    `,
+  ];
   declare data: string | undefined;
   render() {
-    const src = (this.data || this.textContent || "").trim();
-    const parsed = safeParseJSON(src);
-    const items: any[] = Array.isArray(parsed) ? parsed
-      : Array.isArray(parsed?.items) ? parsed.items
-      : Array.isArray(parsed?.stats) ? parsed.stats
-      : parsed && typeof parsed === "object" ? [parsed] : [];
-    if (!items.length) return html`<div class="card"><div class="label">No data</div></div>`;
-    const palette = [
-      ["#6366f1", "#a855f7"], ["#06b6d4", "#3b82f6"],
-      ["#10b981", "#22d3ee"], ["#f59e0b", "#ec4899"],
-      ["#8b5cf6", "#ec4899"], ["#22c55e", "#84cc16"],
-    ];
+    const parsed = payloadOf(this);
+    const items = pickArray(parsed, ["items", "stats"]);
+    const list = items.length ? items : parsed && typeof parsed === "object" ? [parsed] : [];
+    if (!list.length) return html`<div class="surface empty">No data</div>`;
     return html`
       <div class="grid">
-        ${items.map((it: any, idx: number) => {
-          const [c1, c2] = palette[idx % palette.length];
+        ${list.map((it: any, i: number) => {
           const trend = String(it?.trend || "").toLowerCase();
-          const cls = trend === "up" || trend === "positive" ? "up"
-            : trend === "down" || trend === "negative" ? "down" : "flat";
-          const arrow = cls === "up" ? "▲" : cls === "down" ? "▼" : "→";
+          const cls = trend === "up" || trend === "positive" ? "up" : trend === "down" || trend === "negative" ? "down" : "flat";
+          const arrow = cls === "up" ? "↑" : cls === "down" ? "↓" : "→";
           return html`
-            <div class="card" style=${`--c1:${c1};--c2:${c2}`}>
-              <div class="label">${it?.icon ? html`<span class="icon">${it.icon}</span>` : ""}${String(it?.label || "Stat")}</div>
-              <div class="row">
-                <div class="value">${String(it?.value ?? "—")}</div>
-                ${it?.delta != null ? html`<span class="delta ${cls}">${arrow} ${String(it.delta)}</span>` : ""}
-              </div>
-              ${it?.sub ? html`<div class="sub">${String(it.sub)}</div>` : ""}
+            <div class="surface card" style="--c1:${PALETTE[i % PALETTE.length]};--c2:${PALETTE[(i + 2) % PALETTE.length]}">
+              <div class="label">${it?.icon ? html`<span>${it.icon}</span>` : nothing}${String(it?.label || "Stat")}</div>
+              <div class="value">${String(it?.value ?? "—")}</div>
+              ${it?.delta != null || it?.sub
+                ? html`<div class="row">
+                    ${it?.delta != null ? html`<span class="delta ${cls}">${arrow} ${String(it.delta)}</span>` : nothing}
+                    ${it?.sub ? html`<span class="sub">${String(it.sub)}</span>` : nothing}
+                  </div>`
+                : nothing}
             </div>
           `;
         })}
@@ -873,57 +843,42 @@ class A2uiStat extends A2uiBase {
     `;
   }
 }
+
+/* ─── Timeline ─────────────────────────────────────────────────────────── */
 
 class A2uiTimeline extends A2uiBase {
   static properties = { data: { type: String } };
-  static styles = css`
-    :host { display: block; margin: 24px 0; }
-    .wrap { position: relative; padding-left: 28px; }
-    .wrap::before {
-      content: ""; position: absolute; top: 6px; bottom: 6px; left: 10px; width: 2px;
-      background: linear-gradient(180deg, #6366f1, #a855f7, transparent);
-      border-radius: 1px;
-    }
-    .item { position: relative; padding: 0 0 20px 0; }
-    .item:last-child { padding-bottom: 0; }
-    .dot {
-      position: absolute; left: -22px; top: 6px; width: 14px; height: 14px;
-      border-radius: 50%; background: linear-gradient(135deg, #6366f1, #a855f7);
-      box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.15), 0 0 12px rgba(99, 102, 241, 0.5);
-    }
-    .item.done .dot { background: linear-gradient(135deg, #22c55e, #10b981); box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.15); }
-    .item.warn .dot { background: linear-gradient(135deg, #f59e0b, #ef4444); box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.15); }
-    .time { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.12em; color: #a5b4fc; margin-bottom: 4px; }
-    .title { font-size: 15px; font-weight: 700; color: #f8fafc; margin-bottom: 4px; }
-    .desc { font-size: 13px; color: #cbd5e1; line-height: 1.6; }
-    @media (max-width: 768px) {
-      .wrap { padding-left: 24px; }
-      .wrap::before { left: 8px; }
-      .dot { left: -20px; width: 12px; height: 12px; }
-      .title { font-size: 14px; }
-      .desc { font-size: 12px; }
-    }
-  `;
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      .wrap { padding: 18px 18px 6px; }
+      .item { position: relative; padding: 0 0 18px 26px; }
+      .item::before { content: ""; position: absolute; left: 5px; top: 16px; bottom: -2px; width: 2px; background: rgba(129, 140, 248, 0.2); }
+      .item:last-child::before { display: none; }
+      .dot { position: absolute; left: 0; top: 5px; width: 12px; height: 12px; border-radius: 50%; background: var(--a2-accent, #6366f1); box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.16); }
+      .done .dot { background: #34d399; box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.16); }
+      .warn .dot { background: #fbbf24; box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.16); }
+      .time { font-size: 11.5px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--a2-primary, #a5b4fc); }
+      .title { margin-top: 2px; font-size: 15px; font-weight: 600; color: var(--a2-text-title, #f8fafc); }
+      .desc { margin-top: 3px; font-size: 13.5px; line-height: 1.6; color: var(--a2-text-muted, #94a3b8); }
+    `,
+  ];
   declare data: string | undefined;
   render() {
-    const src = (this.data || this.textContent || "").trim();
-    const parsed = safeParseJSON(src);
-    const items: any[] = Array.isArray(parsed) ? parsed
-      : Array.isArray(parsed?.events) ? parsed.events
-      : Array.isArray(parsed?.items) ? parsed.items : [];
-    if (!items.length) return html`<div style="color:#94a3b8;font-size:13px">No timeline data</div>`;
+    const items = pickArray(payloadOf(this), ["events", "items"]);
+    if (!items.length) return html`<div class="surface empty">No timeline data</div>`;
     return html`
-      <div class="wrap">
+      <div class="surface wrap">
         ${items.map((it: any) => {
-          const status = String(it?.status || "").toLowerCase();
-          const cls = status === "done" || status === "complete" || status === "completed" ? "done"
-            : status === "warn" || status === "warning" || status === "error" ? "warn" : "";
+          const s = String(it?.status || "").toLowerCase();
+          const cls = ["done", "complete", "completed"].includes(s) ? "done" : ["warn", "warning", "error"].includes(s) ? "warn" : "";
           return html`
             <div class="item ${cls}">
-              <div class="dot"></div>
-              ${it?.time ? html`<div class="time">${String(it.time)}</div>` : ""}
+              <span class="dot"></span>
+              ${it?.time ? html`<div class="time">${String(it.time)}</div>` : nothing}
               <div class="title">${String(it?.title || "")}</div>
-              ${it?.desc ? html`<div class="desc">${String(it.desc)}</div>` : ""}
+              ${it?.desc ? html`<div class="desc">${String(it.desc)}</div>` : nothing}
             </div>
           `;
         })}
@@ -932,157 +887,129 @@ class A2uiTimeline extends A2uiBase {
   }
 }
 
+/* ─── Callout ──────────────────────────────────────────────────────────── */
+
 class A2uiCallout extends A2uiBase {
-  static properties = { variant: { type: String }, heading: { type: String } };
-  static styles = css`
-    :host { display: block; margin: 20px 0; }
-    .box {
-      position: relative;
-      border-radius: 18px;
-      padding: 16px 20px 16px 56px;
-      background: rgba(99, 102, 241, 0.06);
-      border: 1px solid rgba(99, 102, 241, 0.18);
-      backdrop-filter: blur(20px);
-      color: #e2e8f0;
-      line-height: 1.7;
-      font-size: 14px;
-    }
-    .icon-wrap {
-      position: absolute; left: 16px; top: 16px; width: 28px; height: 28px;
-      border-radius: 8px; display: flex; align-items: center; justify-content: center;
-      font-size: 16px; font-weight: 900;
-      background: rgba(99, 102, 241, 0.18); color: #a5b4fc;
-    }
-    .title { font-weight: 800; color: #f8fafc; margin-bottom: 4px; font-size: 14px; letter-spacing: -0.01em; }
-    :host([variant="info"]) .box { background: rgba(59, 130, 246, 0.06); border-color: rgba(59, 130, 246, 0.2); }
-    :host([variant="info"]) .icon-wrap { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
-    :host([variant="success"]) .box { background: rgba(34, 197, 94, 0.07); border-color: rgba(34, 197, 94, 0.22); }
-    :host([variant="success"]) .icon-wrap { background: rgba(34, 197, 94, 0.18); color: #86efac; }
-    :host([variant="warning"]) .box { background: rgba(245, 158, 11, 0.07); border-color: rgba(245, 158, 11, 0.22); }
-    :host([variant="warning"]) .icon-wrap { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
-    :host([variant="error"]) .box { background: rgba(244, 63, 94, 0.07); border-color: rgba(244, 63, 94, 0.22); }
-    :host([variant="error"]) .icon-wrap { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
-    :host([variant="quote"]) .box { background: rgba(168, 85, 247, 0.06); border-color: rgba(168, 85, 247, 0.2); padding-left: 20px; border-left: 4px solid #a855f7; font-style: italic; }
-    :host([variant="quote"]) .icon-wrap { display: none; }
-    @media (max-width: 768px) {
-      .box { font-size: 13px; padding: 14px 16px 14px 48px; border-radius: 14px; }
-    }
-  `;
+  static properties = { variant: { type: String, reflect: true }, heading: { type: String } };
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; --tone: 129, 140, 248; }
+      :host([variant="info"]) { --tone: 96, 165, 250; }
+      :host([variant="success"]) { --tone: 52, 211, 153; }
+      :host([variant="warning"]) { --tone: 251, 191, 36; }
+      :host([variant="error"]) { --tone: 251, 113, 133; }
+      :host([variant="quote"]) { --tone: 192, 132, 252; }
+      .box {
+        display: flex; gap: 12px; padding: 14px 16px; border-radius: var(--a2-radius-md, 14px);
+        background: rgba(var(--tone), 0.08); border: 1px solid rgba(var(--tone), 0.24);
+        font-size: 14.5px; line-height: 1.65;
+      }
+      .icon {
+        flex: none; width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center;
+        font-size: 14px; font-weight: 800; background: rgba(var(--tone), 0.18); color: color-mix(in srgb, rgb(var(--tone)), #000 var(--a2-tone-shade, 0%));
+      }
+      .body { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .title { margin-bottom: 2px; font-weight: 650; color: var(--a2-text-title, #f8fafc); white-space: normal; }
+      :host([variant="quote"]) .box { font-style: italic; border-left-width: 3px; }
+      :host([variant="quote"]) .icon { display: none; }
+    `,
+  ];
   declare variant: string | undefined;
   declare heading: string | undefined;
   render() {
     const v = (this.variant || "info").toLowerCase();
-    const icon = v === "success" ? "✓" : v === "warning" ? "!" : v === "error" ? "✕" : v === "quote" ? "“" : "i";
+    const icon = v === "success" ? "✓" : v === "warning" ? "!" : v === "error" ? "✕" : "i";
     return html`
-      <div class="box">
-        <div class="icon-wrap">${icon}</div>
-        ${this.heading ? html`<div class="title">${this.heading}</div>` : ""}
-        <slot></slot>
+      <div class="box" role="note">
+        <span class="icon">${icon}</span>
+        <div class="body">${this.heading ? html`<div class="title">${this.heading}</div>` : nothing}<slot></slot></div>
       </div>
     `;
   }
 }
+
+/* ─── Steps ────────────────────────────────────────────────────────────── */
 
 class A2uiSteps extends A2uiBase {
   static properties = { data: { type: String }, current: { type: Number } };
-  static styles = css`
-    :host { display: block; margin: 24px 0; }
-    .list { display: flex; flex-direction: column; gap: 12px; }
-    .item {
-      display: grid; grid-template-columns: 36px 1fr; gap: 14px; align-items: start;
-      padding: 14px 16px; border-radius: 16px;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      transition: all 0.3s ease;
-    }
-    .item:hover { background: rgba(255, 255, 255, 0.07); transform: translateX(3px); }
-    .num {
-      width: 36px; height: 36px; border-radius: 12px;
-      display: flex; align-items: center; justify-content: center;
-      font-size: 14px; font-weight: 900;
-      background: rgba(99, 102, 241, 0.15); color: #a5b4fc;
-      border: 1px solid rgba(99, 102, 241, 0.3);
-    }
-    .item.done .num { background: linear-gradient(135deg, #22c55e, #10b981); color: white; border-color: rgba(34, 197, 94, 0.4); }
-    .item.active { border-color: rgba(99, 102, 241, 0.5); box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.2), 0 8px 24px -8px rgba(99, 102, 241, 0.4); }
-    .item.active .num { background: linear-gradient(135deg, #6366f1, #a855f7); color: white; border-color: rgba(165, 180, 252, 0.6); }
-    .title { font-size: 15px; font-weight: 700; color: #f8fafc; margin-bottom: 2px; }
-    .desc { font-size: 13px; color: #cbd5e1; line-height: 1.6; }
-    @media (max-width: 768px) {
-      .item { padding: 12px 14px; border-radius: 14px; gap: 10px; grid-template-columns: 32px 1fr; }
-      .num { width: 32px; height: 32px; font-size: 13px; border-radius: 10px; }
-      .title { font-size: 14px; }
-      .desc { font-size: 12px; }
-    }
-  `;
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+      li { display: grid; grid-template-columns: 32px 1fr; gap: 12px; align-items: start; padding: 12px 14px; }
+      .num {
+        width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; font-size: 13px; font-weight: 700;
+        background: rgba(129, 140, 248, 0.12); color: var(--a2-primary, #a5b4fc); border: 1px solid rgba(129, 140, 248, 0.25);
+      }
+      .done .num { --tone: 52, 211, 153; background: rgba(var(--tone), 0.15); color: color-mix(in srgb, rgb(var(--tone)), #000 var(--a2-tone-shade, 0%)); border-color: rgba(var(--tone), 0.3); }
+      .active { border-color: rgba(129, 140, 248, 0.45); box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1); }
+      .active .num { background: linear-gradient(135deg, var(--a2-accent, #6366f1), var(--a2-secondary, #a855f7)); color: #fff; border-color: transparent; }
+      .title { font-size: 15px; font-weight: 600; color: var(--a2-text-title, #f8fafc); line-height: 1.4; padding-top: 5px; }
+      .desc { margin-top: 3px; font-size: 13.5px; line-height: 1.6; color: var(--a2-text-muted, #94a3b8); }
+    `,
+  ];
   declare data: string | undefined;
   declare current: number | undefined;
   render() {
-    const src = (this.data || this.textContent || "").trim();
-    const parsed = safeParseJSON(src);
-    const items: any[] = Array.isArray(parsed) ? parsed
-      : Array.isArray(parsed?.steps) ? parsed.steps
-      : Array.isArray(parsed?.items) ? parsed.items : [];
+    const parsed = payloadOf(this);
+    const items = pickArray(parsed, ["steps", "items"]);
     const cur = typeof this.current === "number" ? this.current : Number(parsed?.current ?? -1);
-    if (!items.length) return html`<div style="color:#94a3b8;font-size:13px">No steps</div>`;
+    if (!items.length) return html`<div class="surface empty">No steps</div>`;
     return html`
-      <div class="list">
+      <ol>
         ${items.map((it: any, idx: number) => {
-          const status = String(it?.status || "").toLowerCase();
-          const isDone = status === "done" || status === "complete" || status === "completed" || (cur > -1 && idx < cur);
-          const isActive = status === "active" || status === "current" || idx === cur;
-          const cls = isDone ? "done" : isActive ? "active" : "";
+          const s = String(it?.status || "").toLowerCase();
+          const done = ["done", "complete", "completed"].includes(s) || (cur > -1 && idx < cur);
+          const active = s === "active" || s === "current" || idx === cur;
           return html`
-            <div class="item ${cls}">
-              <div class="num">${isDone ? "✓" : idx + 1}</div>
+            <li class="surface ${done ? "done" : active ? "active" : ""}">
+              <span class="num">${done ? "✓" : idx + 1}</span>
               <div>
                 <div class="title">${String(it?.title || `Step ${idx + 1}`)}</div>
-                ${it?.desc ? html`<div class="desc">${String(it.desc)}</div>` : ""}
+                ${it?.desc ? html`<div class="desc">${String(it.desc)}</div>` : nothing}
               </div>
-            </div>
+            </li>
           `;
         })}
-      </div>
+      </ol>
     `;
   }
 }
 
+/* ─── Badges ───────────────────────────────────────────────────────────── */
+
 class A2uiBadges extends A2uiBase {
   static properties = { data: { type: String } };
-  static styles = css`
-    :host { display: block; margin: 14px 0; }
-    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .chip {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 6px 12px; border-radius: 999px;
-      font-size: 12px; font-weight: 700; letter-spacing: -0.01em;
-      background: rgba(99, 102, 241, 0.12);
-      color: #c7d2fe;
-      border: 1px solid rgba(99, 102, 241, 0.25);
-      transition: all 0.2s ease;
-    }
-    .chip:hover { transform: translateY(-1px); border-color: rgba(165, 180, 252, 0.5); }
-    .chip.success { background: rgba(34, 197, 94, 0.12); color: #86efac; border-color: rgba(34, 197, 94, 0.25); }
-    .chip.warning { background: rgba(245, 158, 11, 0.12); color: #fcd34d; border-color: rgba(245, 158, 11, 0.25); }
-    .chip.error { background: rgba(244, 63, 94, 0.12); color: #fda4af; border-color: rgba(244, 63, 94, 0.25); }
-    .chip.info { background: rgba(59, 130, 246, 0.12); color: #93c5fd; border-color: rgba(59, 130, 246, 0.25); }
-    .chip.muted { background: rgba(148, 163, 184, 0.12); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.25); }
-    .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-  `;
+  static styles = [
+    base,
+    css`
+      :host { margin: 0 0 16px; }
+      .row { display: flex; flex-wrap: wrap; gap: 8px; }
+      .chip {
+        --tone: 129, 140, 248;
+        display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px;
+        font-size: 12.5px; font-weight: 600; background: rgba(var(--tone), 0.12); color: color-mix(in srgb, rgb(var(--tone)), #000 var(--a2-tone-shade, 0%)); border: 1px solid rgba(var(--tone), 0.26);
+      }
+      .chip.success { --tone: 52, 211, 153; }
+      .chip.warning { --tone: 251, 191, 36; }
+      .chip.error { --tone: 251, 113, 133; }
+      .chip.info { --tone: 96, 165, 250; }
+      .chip.muted { --tone: 148, 163, 184; }
+      .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    `,
+  ];
   declare data: string | undefined;
   render() {
-    const src = (this.data || this.textContent || "").trim();
-    const parsed = safeParseJSON(src);
-    const items: any[] = Array.isArray(parsed) ? parsed
-      : Array.isArray(parsed?.items) ? parsed.items
-      : Array.isArray(parsed?.badges) ? parsed.badges : [];
+    const items = pickArray(payloadOf(this), ["items", "badges"]);
     if (!items.length) return html`<div class="row"><slot></slot></div>`;
     return html`
       <div class="row">
         ${items.map((it: any) => {
-          const isObj = typeof it === "object" && it !== null;
-          const label = isObj ? String(it.label || it.text || "") : String(it);
-          const variant = isObj ? String(it.variant || it.color || "default").toLowerCase() : "default";
+          const obj = typeof it === "object" && it !== null;
+          const label = obj ? String(it.label || it.text || "") : String(it);
+          const variant = obj ? String(it.variant || it.color || "default").toLowerCase() : "default";
           return html`<span class="chip ${variant}"><span class="dot"></span>${label}</span>`;
         })}
       </div>
@@ -1090,42 +1017,36 @@ class A2uiBadges extends A2uiBase {
   }
 }
 
-// Subclasses for aliases to avoid "constructor already used" error
-class A2uiStatusLegacy extends A2uiStatus { }
-class A2uiSectionLegacy extends A2uiSection { }
-class A2uiResultLegacy extends A2uiResult { }
-class A2uiTableLegacy extends A2uiTable { }
-class A2uiTabsLegacy extends A2uiTabs { }
-class A2uiCodeLegacy extends A2uiCode { }
-class A2uiListLegacy extends A2uiList { }
-class A2uiProgressLegacy extends A2uiProgress { }
-class A2uiChartLegacy extends A2uiChart { }
+/* ─── Registration ─────────────────────────────────────────────────────── */
 
-const mapping = {
-  "a2-status": A2uiStatus, "a2ui-status": A2uiStatusLegacy,
-  "a2-section": A2uiSection, "a2ui-section": A2uiSectionLegacy,
-  "a2-result": A2uiResult, "a2ui-result": A2uiResultLegacy,
-  "a2-table": A2uiTable, "a2ui-table": A2uiTableLegacy,
-  "a2-tabs": A2uiTabs, "a2ui-tabs": A2uiTabsLegacy,
-  "a2-code": A2uiCode, "a2ui-code": A2uiCodeLegacy,
-  "a2-list": A2uiList, "a2ui-list": A2uiListLegacy,
-  "a2-progress": A2uiProgress, "a2ui-progress": A2uiProgressLegacy,
-  "a2-chart": A2uiChart, "a2ui-chart": A2uiChartLegacy,
+// Each tag needs its own constructor, so legacy aliases get trivial subclasses.
+const mapping: Record<string, CustomElementConstructor> = {
+  "a2-status": A2uiStatus, "a2ui-status": class extends A2uiStatus {},
+  "a2-section": A2uiSection, "a2ui-section": class extends A2uiSection {},
+  "a2-result": A2uiResult, "a2ui-result": class extends A2uiResult {},
+  "a2-table": A2uiTable, "a2ui-table": class extends A2uiTable {},
+  "a2-tabs": A2uiTabs, "a2ui-tabs": class extends A2uiTabs {},
+  "a2-code": A2uiCode, "a2ui-code": class extends A2uiCode {},
+  "a2-list": A2uiList, "a2ui-list": class extends A2uiList {},
+  "a2-progress": A2uiProgress, "a2ui-progress": class extends A2uiProgress {},
+  "a2-chart": A2uiChart, "a2ui-chart": class extends A2uiChart {},
   "a2-image": A2uiImage,
   "a2-video": A2uiVideo,
   "a2-stat": A2uiStat,
   "a2-timeline": A2uiTimeline,
   "a2-callout": A2uiCallout,
   "a2-steps": A2uiSteps,
-  "a2-badges": A2uiBadges
+  "a2-badges": A2uiBadges,
 };
 
-Object.entries(mapping).forEach(([tag, klass]) => {
-  if (typeof window !== "undefined" && !customElements.get(tag)) {
-    try {
-      customElements.define(tag, klass as any);
-    } catch (e) {
-      console.warn(`Failed to register ${tag}:`, e);
+if (typeof window !== "undefined") {
+  for (const [tag, klass] of Object.entries(mapping)) {
+    if (!customElements.get(tag)) {
+      try {
+        customElements.define(tag, klass);
+      } catch (e) {
+        console.warn(`Failed to register ${tag}:`, e);
+      }
     }
   }
-});
+}

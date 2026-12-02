@@ -1,501 +1,536 @@
-@reference "tailwindcss";
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@import "./chat.css";
 
-body {
-  font-family: 'Inter', sans-serif;
+/* ─── Design tokens ─────────────────────────────────────────────────────── */
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: var(--font-space-grotesk), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-html,
-body {
-  height: 100%;
-  width: 100%;
-  overflow: hidden;
-  overscroll-behavior: none;
+:root {
+  color-scheme: dark;
+
+  --bg: #07070c;
+  --surface-1: rgba(255, 255, 255, 0.03);
+  --surface-2: rgba(255, 255, 255, 0.055);
+  --surface-3: rgba(255, 255, 255, 0.085);
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.15);
+  --text: #e4e7f1;
+  --text-strong: #f8fafc;
+  --text-muted: #9aa3b8;
+  --text-faint: #697089;
+  --brand-1: #818cf8;
+  --brand-2: #a78bfa;
+  --brand-3: #22d3ee;
+  --brand-grad: linear-gradient(135deg, #6366f1 0%, #8b5cf6 55%, #d946ef 100%);
+  --brand-grad-soft: linear-gradient(135deg, rgba(99, 102, 241, 0.9), rgba(124, 58, 237, 0.9));
+  --danger: #fb7185;
+  --danger-bg: rgba(251, 113, 133, 0.08);
+  --danger-border: rgba(251, 113, 133, 0.3);
+  --danger-text: #fecdd3;
+  --accent-soft: rgba(129, 140, 248, 0.12);
+  --code-inline: #e0e7ff;
+  --mic-text: #fda4af;
+  --headline-grad: linear-gradient(135deg, #a5b4fc 0%, #c4b5fd 45%, #67e8f9 100%);
+  --panel-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
+  --panel-shadow: 0 30px 80px -40px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --glass-bg: rgba(17, 17, 28, 0.72);
+  --elevated: rgba(20, 20, 32, 0.92);
+  --composer-bg: rgba(22, 22, 36, 0.85);
+  --shadow-pop: 0 12px 30px -10px rgba(0, 0, 0, 0.8);
+  --shadow-composer: 0 18px 50px -24px rgba(0, 0, 0, 0.9);
+  --inner-highlight: rgba(255, 255, 255, 0.05);
+  --scrim: rgba(7, 7, 12, 0.55);
+  --scrollbar: rgba(255, 255, 255, 0.13);
+  --scrollbar-hover: rgba(255, 255, 255, 0.22);
+  --grid-line: rgba(255, 255, 255, 0.025);
+  --glow-1: rgba(99, 102, 241, 0.24);
+  --glow-2: rgba(34, 211, 238, 0.12);
+  --glow-3: rgba(168, 85, 247, 0.18);
+  --glow-4: rgba(236, 72, 153, 0.08);
+  --content-max: 800px;
+  --header-h: 64px;
+
+  /* Visual viewport height; useViewportHeight() overrides it with exact pixels. */
+  --app-height: 100vh;
+
+  /* A2UI component tokens (read inside the Lit shadow DOMs) */
+  --a2-primary: #a5b4fc;
+  --a2-secondary: #a855f7;
+  --a2-tertiary: #ec4899;
+  --a2-accent: #6366f1;
+  --a2-bg-glass: rgba(255, 255, 255, 0.04);
+  --a2-card-bg: rgba(255, 255, 255, 0.035);
+  --a2-card-border: rgba(255, 255, 255, 0.08);
+  --a2-text-main: #e2e8f0;
+  --a2-text-title: #f8fafc;
+  --a2-text-muted: #94a3b8;
+  --a2-surface-strong: rgba(255, 255, 255, 0.05);
+  --a2-hairline: rgba(255, 255, 255, 0.05);
+  --a2-hover: rgba(129, 140, 248, 0.07);
+  --a2-zebra: rgba(255, 255, 255, 0.015);
+  --a2-track: rgba(255, 255, 255, 0.07);
+  --a2-gap: #0d0d17;
+  --a2-tone-shade: 0%;
+  --a2-card-shadow: none;
+  --a2-radius-lg: 20px;
+  --a2-radius-md: 14px;
+  --a2-radius-sm: 10px;
+  --a2-font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* Mobile: Allow natural scrolling */
-@media (max-width: 768px) {
+/* Light theme: same token names, light values. Toggled via <html class="light">. */
+html.light {
+  color-scheme: light;
+  --bg: #f4f5fa;
+  --surface-1: rgba(15, 23, 42, 0.03);
+  --surface-2: rgba(15, 23, 42, 0.05);
+  --surface-3: rgba(15, 23, 42, 0.08);
+  --line: rgba(15, 23, 42, 0.09);
+  --line-strong: rgba(15, 23, 42, 0.16);
+  --text: #1f2433;
+  --text-strong: #0b1020;
+  --text-muted: #5b6478;
+  --text-faint: #858da2;
+  --brand-1: #5b5ff0;
+  --brand-2: #7c3aed;
+  --brand-3: #0891b2;
+  --danger: #e11d48;
+  --danger-bg: rgba(225, 29, 72, 0.06);
+  --danger-border: rgba(225, 29, 72, 0.25);
+  --danger-text: #be123c;
+  --accent-soft: rgba(99, 102, 241, 0.1);
+  --code-inline: #4338ca;
+  --mic-text: #e11d48;
+  --headline-grad: linear-gradient(135deg, #4f46e5 0%, #7c3aed 45%, #0891b2 100%);
+  --panel-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.72));
+  --panel-shadow: 0 30px 80px -40px rgba(30, 41, 80, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --glass-bg: rgba(255, 255, 255, 0.9);
+  --elevated: rgba(255, 255, 255, 0.96);
+  --composer-bg: #ffffff;
+  --shadow-pop: 0 12px 30px -12px rgba(30, 41, 80, 0.3);
+  --shadow-composer: 0 18px 40px -24px rgba(30, 41, 80, 0.35);
+  --inner-highlight: rgba(255, 255, 255, 0.9);
+  --scrim: rgba(244, 245, 250, 0.6);
+  --scrollbar: rgba(15, 23, 42, 0.18);
+  --scrollbar-hover: rgba(15, 23, 42, 0.3);
+  --grid-line: rgba(15, 23, 42, 0.045);
+  --glow-1: rgba(99, 102, 241, 0.16);
+  --glow-2: rgba(34, 211, 238, 0.12);
+  --glow-3: rgba(168, 85, 247, 0.12);
+  --glow-4: rgba(236, 72, 153, 0.07);
+
+  --a2-primary: #4f46e5;
+  --a2-secondary: #7c3aed;
+  --a2-tertiary: #db2777;
+  --a2-accent: #6366f1;
+  --a2-bg-glass: rgba(255, 255, 255, 0.7);
+  --a2-card-bg: #ffffff;
+  --a2-card-border: rgba(15, 23, 42, 0.09);
+  --a2-text-main: #1f2433;
+  --a2-text-title: #0b1020;
+  --a2-text-muted: #5b6478;
+  --a2-surface-strong: rgba(15, 23, 42, 0.04);
+  --a2-hairline: rgba(15, 23, 42, 0.06);
+  --a2-hover: rgba(99, 102, 241, 0.06);
+  --a2-zebra: rgba(15, 23, 42, 0.015);
+  --a2-track: rgba(15, 23, 42, 0.08);
+  --a2-gap: #ffffff;
+  --a2-tone-shade: 42%;
+  --a2-card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 28px -18px rgba(30, 41, 80, 0.25);
+}
+
+/* Smooth cross-fade only while the theme is being switched (not on every hover). */
+html.theme-transition,
+html.theme-transition *,
+html.theme-transition *::before,
+html.theme-transition *::after {
+  transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease, fill 0.25s ease !important;
+}
+
+@supports (height: 100dvh) {
+  :root { --app-height: 100dvh; }
+}
+
+@media (max-width: 640px) {
+  :root { --header-h: 56px; }
+}
+
+/* Client skins (?client=emerald | retro) — only re-map tokens. */
+.client-emerald {
+  --brand-1: #34d399;
+  --brand-2: #2dd4bf;
+  --brand-grad: linear-gradient(135deg, #059669 0%, #10b981 55%, #22d3ee 100%);
+  --brand-grad-soft: linear-gradient(135deg, rgba(5, 150, 105, 0.9), rgba(16, 185, 129, 0.9));
+  --a2-primary: #6ee7b7;
+  --a2-secondary: #10b981;
+  --a2-accent: #059669;
+  --a2-radius-lg: 12px;
+  --a2-radius-md: 8px;
+}
+
+.client-retro {
+  --bg: #000;
+  --brand-1: #00ff00;
+  --brand-2: #00ff00;
+  --brand-grad: linear-gradient(135deg, #00a000, #00ff00);
+  --brand-grad-soft: linear-gradient(135deg, #003300, #006600);
+  --text: #00ff00;
+  --text-strong: #00ff00;
+  --text-muted: #00c000;
+  --a2-primary: #00ff00;
+  --a2-secondary: #00ff00;
+  --a2-tertiary: #ff00ff;
+  --a2-accent: #00ff00;
+  --a2-bg-glass: #000;
+  --a2-card-bg: #000;
+  --a2-card-border: #00ff00;
+  --a2-text-main: #00ff00;
+  --a2-text-title: #00ff00;
+  --a2-text-muted: #00c000;
+  --a2-radius-lg: 0px;
+  --a2-radius-md: 0px;
+  --a2-radius-sm: 0px;
+}
+
+/* ─── Base ──────────────────────────────────────────────────────────────── */
+@layer base {
   html,
   body {
-    position: relative;
-    overflow: auto;
-  }
-}
-
-@layer base {
-  :root {
-    --background: 240 10% 3.9%;
-    --foreground: 0 0% 98%;
-    /* ... existing shadcn variables ... */
-    --primary: 263.4 70% 50.4%;
-    --radius: 0.75rem;
-
-    /* A2UI Design Tokens (Defaults) */
-    --a2-primary: #a5b4fc;
-    --a2-secondary: #9333ea;
-    --a2-tertiary: #ec4899;
-    --a2-accent: #4f46e5;
-    --a2-bg-glass: rgba(255, 255, 255, 0.05);
-    --a2-card-bg: rgba(15, 23, 42, 0.6);
-    --a2-card-border: rgba(255, 255, 255, 0.08);
-    --a2-text-main: #f1f5f9;
-    --a2-text-title: #f8fafc;
-    --a2-text-muted: #94a3b8;
-    --a2-radius-lg: 32px;
-    --a2-radius-md: 16px;
-    --a2-radius-sm: 12px;
-  }
-
-  /* Client: Indigo (Default Premium) */
-  .client-indigo {
-    --a2-primary: #a5b4fc;
-    --a2-accent: #6366f1;
-    --a2-radius-lg: 32px;
-  }
-
-  /* Client: Emerald (Modern Eco) */
-  .client-emerald {
-    --a2-primary: #6ee7b7;
-    --a2-secondary: #10b981;
-    --a2-accent: #059669;
-    --a2-radius-lg: 12px;
-    --a2-radius-md: 8px;
-  }
-
-  /* Client: Retro (High Contrast) */
-  .client-retro {
-    --a2-primary: #00ff00;
-    --a2-secondary: #000000;
-    --a2-tertiary: #ff00ff;
-    --a2-accent: #00ff00;
-    --a2-bg-glass: #000000;
-    --a2-card-bg: #000000;
-    --a2-card-border: #00ff00;
-    --a2-text-main: #00ff00;
-    --a2-text-title: #00ff00;
-    --a2-radius-lg: 0px;
-    --a2-radius-md: 0px;
-    --a2-radius-sm: 0px;
-  }
-}
-
-@layer base {
-  * {
-    border-color: hsl(var(--border));
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: var(--bg);
   }
 
   body {
-    background-color: hsl(var(--background));
-    color: hsl(var(--foreground));
-    background-image: 
-      radial-gradient(at 0% 0%, hsla(263, 70%, 50%, 0.15) 0px, transparent 50%),
-      radial-gradient(at 100% 0%, hsla(187, 92%, 69%, 0.1) 0px, transparent 50%),
-      radial-gradient(at 100% 100%, hsla(239, 84%, 67%, 0.1) 0px, transparent 50%),
-      radial-gradient(at 0% 100%, hsla(316, 70%, 50%, 0.1) 0px, transparent 50%);
-    background-attachment: fixed;
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  ::selection {
+    background: rgba(129, 140, 248, 0.35);
+    color: #fff;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--brand-1);
+    outline-offset: 2px;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: default;
   }
 }
 
-@layer components {
-  .glass {
-    background: rgba(255, 255, 255, 0.03);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
-  }
+/* Thin, unobtrusive scrollbars everywhere (Firefox + WebKit/Blink). */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
+}
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: var(--scrollbar);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-hover); }
 
-  .premium-gradient {
-    background: linear-gradient(135deg, #6366f1 0%, #a855f7 50%, #ec4899 100%);
-  }
-
-  .premium-shadow {
-    box-shadow: 0 0 20px rgba(99, 102, 241, 0.2), 0 0 40px rgba(168, 85, 247, 0.1);
-  }
-
-  .touch-target {
-    min-width: 44px;
-    min-height: 44px;
-  }
+/* ─── Background ────────────────────────────────────────────────────────── */
+/* Static radial gradients (no animated blur filters: those are expensive on mobile Safari). */
+.app-bg {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(60% 50% at 12% -5%, var(--glow-1), transparent 70%),
+    radial-gradient(45% 40% at 95% 5%, var(--glow-2), transparent 70%),
+    radial-gradient(55% 50% at 85% 105%, var(--glow-3), transparent 70%),
+    radial-gradient(40% 35% at 0% 100%, var(--glow-4), transparent 70%),
+    var(--bg);
 }
 
-@utility gradient-text {
-  background: linear-gradient(135deg, #818cf8, #c084fc, #2dd4bf);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+.app-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size: 48px 48px;
+  -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, #000 30%, transparent 75%);
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, #000 30%, transparent 75%);
 }
 
-@utility aurora-bg {
+/* ─── App shell ─────────────────────────────────────────────────────────── */
+/* Fixed to the visual viewport: exactly one scroll container (the message list) exists. */
+.app-shell {
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
-  bottom: 0;
-  z-index: -1;
+  height: var(--app-height);
+  transform: translate3d(0, var(--app-top, 0px), 0);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+.app-header {
+  flex: none;
+  height: var(--header-h);
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.brand-mark {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: var(--brand-grad);
+  box-shadow: 0 8px 24px -8px rgba(124, 58, 237, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.brand-name {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+  color: var(--text-strong);
+  white-space: nowrap;
+}
+
+.brand-name span {
+  background: var(--brand-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+
+.brand-tag {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.chat-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding: 0 24px 20px;
+}
+
+.chat-panel {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
-  filter: blur(100px);
-  opacity: 0.4;
+  border-radius: 28px;
+  border: 1px solid var(--line);
+  background: var(--panel-bg);
+  box-shadow: var(--panel-shadow);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
 }
 
-html .copilotKitChat,
-body .copilotKitChat {
-  border-radius: clamp(16px, 2.5vw, 32px) !important;
+/* Streaming progress line along the top edge of the panel */
+.stream-line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 5;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.3s ease;
 }
-
-/* CopilotKit Premium Overrides */
-.premium-chat-customization {
-  --copilot-kit-primary-color: var(--a2-accent, #6366f1) !important;
-  --copilot-kit-contrast-color: var(--a2-text-title, #ffffff) !important;
-  --copilot-kit-background-color: transparent !important;
-  --copilot-kit-secondary-background-color: var(--a2-bg-glass, rgba(255, 255, 255, 0.03)) !important;
-  --copilot-kit-border-color: var(--a2-card-border, rgba(255, 255, 255, 0.1)) !important;
-  height: 100% !important;
-  width: 100% !important;
-  position: absolute !important;
-  top: 0 !important;
-  left: 0 !important;
-  right: 0 !important;
-  bottom: 0 !important;
-  display: flex !important;
-  flex-direction: column !important;
-}
-
-.premium-chat-customization .copilotKitMessagesList {
-  background: transparent !important;
-  padding: 1.5rem !important;
-  gap: 1.5rem !important;
-  overflow-y: auto !important;
-  overflow-x: hidden !important;
-  flex: 1 !important;
-  min-height: 0 !important;
-}
-
-.premium-chat-customization .copilotKitMessage {
-  border-radius: var(--a2-radius-md, 20px) !important;
-  border: 1px solid var(--a2-card-border, rgba(255, 255, 255, 0.05)) !important;
-  transition: all 0.3s ease !important;
-  color: var(--a2-text-main, #ffffff) !important;
-}
-
-.premium-chat-customization .copilotKitMessage--user {
-  background: linear-gradient(135deg, var(--a2-accent, rgba(99, 102, 241, 0.2)), var(--a2-secondary, rgba(168, 85, 247, 0.2))) !important;
-  border-color: var(--a2-accent, rgba(99, 102, 241, 0.3)) !important;
-  box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1) !important;
-  color: #ffffff !important;
-}
-
-.premium-chat-customization .copilotKitMessage--assistant {
-  background: var(--a2-bg-glass, rgba(255, 255, 255, 0.05)) !important;
-  backdrop-filter: blur(8px) !important;
-  color: var(--a2-text-main, rgba(255, 255, 255, 0.9)) !important;
-  white-space: pre-wrap !important;
-  padding: 1.25rem !important;
-  position: relative !important;
-}
-
-.premium-chat-customization .copilotKitMessage--assistant .copilotKitMessage__label {
-  color: #ffffff !important;
-  font-weight: 900 !important;
-  font-size: 1.1rem !important;
-  text-transform: capitalize !important;
-  margin-bottom: 1rem !important;
-  display: flex !important;
-  align-items: center !important;
-  gap: 0.5rem !important;
-}
-
-.premium-chat-customization .copilotKitMessage--assistant .copilotKitMessage__label::before {
+.stream-line.active { opacity: 1; }
+.stream-line::before {
   content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  background: var(--a2-primary, #6366f1);
-  border-radius: 50%;
-  box-shadow: 0 0 10px var(--a2-primary, #6366f1);
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, var(--brand-1), var(--brand-3), transparent);
+  animation: stream-slide 1.4s ease-in-out infinite;
 }
 
-.premium-chat-customization .copilotKitInput {
-  background: rgba(255, 255, 255, 0.08) !important;
-  border: 1px solid rgba(255, 255, 255, 0.2) !important;
-  border-radius: 24px !important;
-  margin: 1rem !important;
-  width: auto !important;
-  padding: 1rem 1.25rem !important;
-  transition: all 0.3s ease !important;
-  color: #ffffff !important;
-  font-size: 1rem !important;
-  box-sizing: border-box !important;
-  flex-shrink: 0 !important;
-  min-height: auto !important;
-}
-
-.premium-chat-customization .copilotKitInput::placeholder {
-  color: rgba(255, 255, 255, 0.5) !important;
-}
-
-/* Ensure input stays visible */
-.premium-chat-customization .copilotKitInputForm {
-  flex-shrink: 0 !important;
-}
-
-/* Fix visibility for headings and labels in the assistant response */
-.premium-chat-customization .copilotKitMessage__label,
-.premium-chat-customization .copilotKitMessage__header,
-.premium-chat-customization .copilotKitMessage__content,
-.premium-chat-customization .copilotKitMessage__content *,
-.premium-chat-customization h1, 
-.premium-chat-customization h2, 
-.premium-chat-customization h3, 
-.premium-chat-customization strong,
-.premium-chat-customization b,
-.premium-chat-customization li {
-  color: #ffffff !important;
-  opacity: 1 !important;
-}
-
-/* Custom bullet/item styling based on the list blocks in image */
-.premium-chat-customization .copilotKitMessage__content li {
-  background: rgba(255, 255, 255, 0.05) !important;
-  border: 1px solid rgba(255, 255, 255, 0.1) !important;
-  border-radius: 40px !important;
-  padding: 1rem 1.5rem !important;
-  margin-bottom: 0.75rem !important;
-  list-style: none !important;
-  position: relative !important;
-}
-
-.premium-chat-customization .copilotKitMessage__content li::before {
-  content: "✦";
-  color: #818cf8;
-  margin-right: 0.75rem;
-  font-size: 0.8rem;
-}
-
-.premium-chat-customization .copilotKitInput:focus-within {
-  background: rgba(255, 255, 255, 0.08) !important;
-  border-color: rgba(99, 102, 241, 0.5) !important;
-  box-shadow: 0 0 20px rgba(99, 102, 241, 0.15) !important;
-}
-
-.premium-chat-customization .copilotKitButton {
-  border-radius: 100px !important;
-  transition: all 0.2s ease !important;
-  margin: 0.25rem !important;
-}
-
-.premium-chat-customization .copilotKitButton:hover {
-  transform: scale(1.05) !important;
-}
-
-/* Action buttons (copy / regenerate / thumbs up / thumbs down) — keep them
-   neatly contained inside the message bubble's rounded corners. */
-.premium-chat-customization [class*="actions"],
-.premium-chat-customization [class*="Actions"] {
-  margin-top: 1rem !important;
-  padding: 0.75rem 0.25rem 0 !important;
-  display: flex !important;
-  gap: 0.4rem !important;
-  flex-wrap: wrap !important;
-  border-top: 1px solid rgba(255, 255, 255, 0.06) !important;
-  align-items: center !important;
-  max-width: 100% !important;
-  overflow: hidden !important;
-}
-
-.premium-chat-customization .copilotKitMessage [class*="actions"] button,
-.premium-chat-customization .copilotKitMessage [class*="Actions"] button,
-.premium-chat-customization .copilotKitMessage button.copilotKitButton {
-  height: 32px !important;
-  width: 32px !important;
-  min-width: 32px !important;
-  min-height: 32px !important;
-  padding: 6px !important;
-  margin: 0 !important;
-  border-radius: 10px !important;
-  background: rgba(255, 255, 255, 0.04) !important;
-  border: 1px solid rgba(255, 255, 255, 0.06) !important;
-  color: rgba(255, 255, 255, 0.7) !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  flex-shrink: 0 !important;
-}
-
-.premium-chat-customization .copilotKitMessage [class*="actions"] button:hover,
-.premium-chat-customization .copilotKitMessage [class*="Actions"] button:hover,
-.premium-chat-customization .copilotKitMessage button.copilotKitButton:hover {
-  background: rgba(99, 102, 241, 0.15) !important;
-  border-color: rgba(99, 102, 241, 0.35) !important;
-  color: #ffffff !important;
-  transform: translateY(-1px) !important;
-}
-
-.premium-chat-customization .copilotKitMessage [class*="actions"] button svg,
-.premium-chat-customization .copilotKitMessage [class*="Actions"] button svg,
-.premium-chat-customization .copilotKitMessage button.copilotKitButton svg {
-  width: 16px !important;
-  height: 16px !important;
-}
-
-.premium-chat-customization .copilotKitInput textarea {
-  color: white !important;
-}
-
-.premium-chat-customization .container,
-.premium-chat-customization .container * {
-  color: white !important;
-}
-
-.premium-chat-customization .container.open .header .label,
-.premium-chat-customization .container.open .header span {
-  color: white !important;
-}
-
-@media (max-width: 768px) {
-  main {
-    padding: 0.875rem !important;
-  }
-
-  header {
-    margin-bottom: 1rem !important;
-  }
-
-  header h1 {
-    font-size: 1.25rem !important;
-  }
-
-  header p {
-    font-size: 8px !important;
-  }
-
-  .glass.rounded-\[32px\] {
-    border-radius: 20px !important;
-  }
-
-  .premium-chat-customization .copilotKitInput {
-    margin: 0.5rem !important;
-    padding: 0.75rem 1rem !important;
-    font-size: 0.875rem !important;
-  }
-
-  .premium-chat-customization .copilotKitMessagesList {
-    padding: 0.75rem 0.5rem !important;
-    gap: 0.75rem !important;
-  }
-
-  .premium-chat-customization .copilotKitMessage {
-    border-radius: 16px !important;
-  }
-
-  .premium-chat-customization .copilotKitMessage--assistant {
-    padding: 1rem 0.875rem !important;
-  }
-
-  .premium-chat-customization .copilotKitMessage--user {
-    padding: 0.75rem 1rem !important;
-  }
-
-  /* Slightly smaller action buttons on phones */
-  .premium-chat-customization .copilotKitMessage [class*="actions"] button,
-  .premium-chat-customization .copilotKitMessage [class*="Actions"] button,
-  .premium-chat-customization .copilotKitMessage button.copilotKitButton {
-    height: 30px !important;
-    width: 30px !important;
-    min-width: 30px !important;
-    min-height: 30px !important;
-    border-radius: 9px !important;
-  }
-  .premium-chat-customization .copilotKitMessage [class*="actions"] button svg,
-  .premium-chat-customization .copilotKitMessage [class*="Actions"] button svg,
-  .premium-chat-customization .copilotKitMessage button.copilotKitButton svg {
-    width: 14px !important;
-    height: 14px !important;
-  }
-
-  /* Footer: avoid overflow on tiny screens, allow wrapping */
-  footer {
-    padding: 0.5rem 0.5rem calc(0.75rem + env(safe-area-inset-bottom)) !important;
-  }
-  footer > div {
-    flex-wrap: wrap !important;
-    justify-content: center !important;
-    text-align: center !important;
-    padding: 0.5rem 1rem !important;
+@media (max-width: 640px) {
+  .app-header { padding: 0 14px; }
+  .brand-mark { width: 34px; height: 34px; border-radius: 11px; }
+  .brand-name { font-size: 18px; }
+  .brand-tag { display: none; }
+  .chat-stage { padding: 0; }
+  .chat-panel {
+    border-radius: 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+    background: transparent;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 
-/* Small mobile devices (320px - 375px) */
-@media (max-width: 375px) {
-  main {
-    padding: 0.625rem !important;
-  }
-
-  header {
-    margin-bottom: 0.75rem !important;
-    gap: 0.5rem !important;
-  }
-
-  header h1 {
-    font-size: 1.0625rem !important;
-  }
-
-  header p {
-    font-size: 7px !important;
-  }
-
-  header .h-12.w-12 {
-    height: 2.25rem !important;
-    width: 2.25rem !important;
-    border-radius: 0.875rem !important;
-  }
-  header .h-12.w-12 svg {
-    height: 1.125rem !important;
-    width: 1.125rem !important;
-  }
-
-  .premium-chat-customization .copilotKitMessagesList {
-    padding: 0.5rem 0.375rem !important;
-    gap: 0.5rem !important;
-  }
-
-  .premium-chat-customization .copilotKitMessage--assistant {
-    padding: 0.875rem 0.75rem !important;
-  }
-
-  .premium-chat-customization .copilotKitInput {
-    margin: 0.375rem !important;
-    padding: 0.625rem 0.875rem !important;
-    font-size: 0.8125rem !important;
-  }
+/* ─── Shared pieces ─────────────────────────────────────────────────────── */
+.glass-card {
+  background: var(--glass-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 24px;
+  box-shadow: var(--shadow-pop);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
 }
 
-/* Landscape mode on mobile */
-@media (max-width: 768px) and (orientation: landscape) {
-  main {
-    padding: 0.5rem !important;
-  }
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 15px;
+  color: #fff;
+  background: var(--brand-grad);
+  box-shadow: 0 10px 30px -10px rgba(124, 58, 237, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
 
-  header {
-    margin-bottom: 0.75rem !important;
-  }
+.icon-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--text-muted);
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
 
-  header h1 {
-    font-size: 1.125rem !important;
-  }
+.icon-pill-label { width: auto; padding: 0 12px; font-size: 13px; font-weight: 500; white-space: nowrap; }
+@media (max-width: 640px) {
+  .icon-pill-label { width: 36px; padding: 0; }
+  .icon-pill-label span { display: none; }
+}
 
-  header p {
-    display: none !important;
-  }
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
 
-  .premium-chat-customization .copilotKitMessagesList {
-    padding: 0.5rem !important;
-  }
+@media (hover: hover) {
+  .btn-primary:hover { filter: brightness(1.08); transform: translateY(-1px); }
+  .btn-ghost:hover,
+  .icon-pill:hover { background: var(--surface-3); color: var(--text-strong); border-color: var(--line-strong); }
+}
 
-  footer {
-    padding-top: 0.5rem !important;
-    padding-bottom: calc(0.5rem + env(safe-area-inset-bottom)) !important;
+.btn-primary:active { transform: translateY(0) scale(0.98); }
+
+/* ─── Motion ────────────────────────────────────────────────────────────── */
+@keyframes stream-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes dot-bounce {
+  0%, 80%, 100% { transform: translateY(0); opacity: 0.4; }
+  40% { transform: translateY(-4px); opacity: 1; }
+}
+
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+@keyframes mic-wave {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes mic-ring {
+  0% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.45); }
+  100% { box-shadow: 0 0 0 10px rgba(244, 63, 94, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

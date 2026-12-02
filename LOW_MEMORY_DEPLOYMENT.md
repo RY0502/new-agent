@@ -16,7 +16,7 @@ On low-memory systems, you may experience timeout errors due to:
 Updated default timeouts to handle memory pressure:
 - **Request Timeout**: 45s → **120s** (2 minutes)
 - **LLM Timeout**: 30s → **90s** (1.5 minutes)
-- **Groq Timeout**: 15s → **45s**
+- **NVIDIA classifier timeout**: 15s → **45s**
 
 ### 2. **Reduced Concurrency**
 
@@ -27,7 +27,7 @@ Updated default timeouts to handle memory pressure:
 
 Added new script for 1GB systems:
 ```bash
-pnpm run dev:1gb
+npm run dev:1gb
 ```
 
 This uses:
@@ -51,7 +51,7 @@ Then add your API keys to `.env`.
 cd apps/agent
 cp .env.1gb .env
 # Add your API keys to .env
-pnpm run dev:1gb
+npm run dev:1gb
 ```
 
 ### For Production:
@@ -59,7 +59,7 @@ pnpm run dev:1gb
 cd apps/agent
 cp .env.1gb .env
 # Add your API keys to .env
-pnpm run start:prod
+npm run start:prod
 ```
 
 ## 📊 Monitoring
@@ -126,7 +126,7 @@ Key variables for low-memory systems:
 |----------|---------|-----------------|
 | `REQUEST_TIMEOUT` | 45000 | 120000 |
 | `LLM_TIMEOUT` | 30000 | 90000 |
-| `GROQ_TIMEOUT` | 15000 | 45000 |
+| `NVIDIA_TIMEOUT` | 15000 | 45000 |
 | `MAX_CONCURRENT_REQUESTS` | 2 | 1 |
 | `ENABLE_REQUEST_QUEUE` | false | true |
 | `LOG_LEVEL` | info | warn |

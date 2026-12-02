@@ -1,0 +1,10 @@
+{
+  "$schema": "https://spacefast.com/schemas/sf.json",
+  "name": "Definitive AI Agent",
+  "runtime": {
+    "kind": "functions",
+    "entry": "handler.js",
+    "compatibilityDate": "2026-07-01"
+  },
+  "access": { "public": ["/health", "/agent"] }
+}

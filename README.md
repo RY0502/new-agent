@@ -2,7 +2,7 @@
 
 This is a starter template for building AI agents using [LangGraph](https://www.langchain.com/langgraph) and [CopilotKit](https://copilotkit.ai). It provides a modern Next.js application with an integrated LangGraph agent to be built on top of.
 
-This project is organized as a monorepo using [Turborepo](https://turbo.build) and [pnpm workspaces](https://pnpm.io/workspaces).
+This project is organized as a monorepo using [Turborepo](https://turbo.build) and [npm workspaces](https://docs.npmjs.com/cli/using-npm/workspaces).
 
 ## Project Structure
 
@@ -11,7 +11,7 @@ This project is organized as a monorepo using [Turborepo](https://turbo.build) a
 ├── apps/
 │   ├── web/          # Next.js frontend application
 │   └── agent/        # LangGraph agent
-├── pnpm-workspace.yaml
+├── package-lock.json
 ├── turbo.json
 └── package.json
 ```
@@ -19,14 +19,14 @@ This project is organized as a monorepo using [Turborepo](https://turbo.build) a
 ## Prerequisites
 
 - Node.js 18+
-- [pnpm](https://pnpm.io/installation) 9.15.0 or later
+- npm 10 or later (ships with Node.js 20+)
 - OpenAI API Key (for the LangGraph agent)
 
 ## Getting Started
 
 1. Install all dependencies (this installs everything for both apps):
 ```bash
-pnpm install
+npm install
 ```
 
 2. Set up your OpenAI API key:
@@ -37,7 +37,7 @@ echo "OPENAI_API_KEY=your-openai-api-key-here" > .env
 
 3. Start the development servers:
 ```bash
-pnpm dev
+npm run dev
 ```
 
 This will start both the Next.js app (on port 3000) and the LangGraph agent (on port 8123) using Turborepo.
@@ -46,25 +46,25 @@ This will start both the Next.js app (on port 3000) and the LangGraph agent (on 
 
 All scripts use Turborepo to run tasks across the monorepo:
 
-- `pnpm dev` - Starts both the web app and agent servers in development mode
-- `pnpm dev:studio` - Starts the web app and agent with LangGraph Studio UI
-- `pnpm build` - Builds all apps for production
-- `pnpm lint` - Runs linting across all apps
+- `npm run dev` - Starts both the web app and agent servers in development mode
+- `npm run dev:studio` - Starts the web app and agent with LangGraph Studio UI
+- `npm run build` - Builds all apps for production
+- `npm run lint` - Runs linting across all apps
 
 ### Running Scripts for Individual Apps
 
-You can also run scripts for individual apps using pnpm's filter flag:
+You can also run scripts for individual apps with npm's workspace flag:
 
 ```bash
 # Run dev for just the web app
-pnpm --filter web dev
+npm run dev -w web
 
 # Run dev for just the agent
-pnpm --filter agent dev
+npm run dev -w agent
 
 # Or navigate to the app directory
 cd apps/web
-pnpm dev
+npm run dev
 ```
 
 ## Customization

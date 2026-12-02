@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "spacefast": {
+      "command": "C:\\nvm4w\\nodejs\\node.exe",
+      "args": [
+        "-e",
+        "const path = require(\"node:path\"); process.env.PATH = path.dirname(process.execPath) + path.delimiter + (process.env.PATH || \"\"); require(process.argv[1]);",
+        "C:\\nvm4w\\nodejs\\node_modules\\npm\\bin\\npx-cli.js",
+        "--yes",
+        "spacefast@0.10.0",
+        "mcp",
+        "proxy"
+      ]
+    }
+  }
+}
