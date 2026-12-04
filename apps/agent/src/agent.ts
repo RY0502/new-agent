@@ -18,7 +18,7 @@ import { getCatalogConfig } from "./a2ui/catalog-source";
 import { convertToLegacyFormat } from "./a2ui/component-converter";
 import { contentText, lastUserText, recentTranscript, toConversation } from "./conversation";
 import { formatResultsForPrompt, searchWeb, type WebResult } from "./web-search";
-import { runAnswerAgent, willSummarize } from "./answer-agent";
+import { runAnswerAgent, willSummarize } from "./agent-answer";
 
 const LLM_TIMEOUT = Number(process.env.LLM_TIMEOUT || 90000);         // answer generation (incl. summarization)
 const NVIDIA_TIMEOUT = Number(process.env.NVIDIA_TIMEOUT || process.env.GROQ_TIMEOUT || 45000); // routing classifier
