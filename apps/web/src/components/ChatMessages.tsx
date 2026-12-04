@@ -35,6 +35,15 @@ function isSupersededStatus(messages: ChatMessage[], index: number): boolean {
 }
 
 /**
+ * True once the conversation has something to show. CopilotKit briefly inserts an empty
+ * placeholder message while the agent connects; counting it would unmount and remount the
+ * welcome screen (a visible flicker on page load).
+ */
+function hasVisibleMessages(messages: ChatMessage[]): boolean {
+  return messages.some((m) => m.role === "user" || (m.role === "assistant" && textOf(m).trim().length > 0));
+}
+
+/**
  * Keeps the list pinned to the newest content while the user is at the bottom. A
  * ResizeObserver catches growth that DOM mutations miss (Lit shadow DOM, images, charts).
  */
@@ -121,7 +130,7 @@ export default function ChatMessages({
     <div className="dai-messages-wrap">
       <div className="dai-messages" ref={scrollRef} role="log" aria-live="polite" aria-relevant="additions">
         <div className="dai-messages-inner" ref={contentRef}>
-          {messages.length === 0 ? (
+          {!hasVisibleMessages(messages) ? (
             <WelcomeScreen />
           ) : (
             messages.map((message, index) =>

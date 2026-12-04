@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from "react";
-import { useCopilotChatInternal } from "@copilotkit/react-core";
+import { useCopilotChatInternal, useCopilotContext } from "@copilotkit/react-core";
 import { Moon, SquarePen, Sun } from "lucide-react";
 import { applyTheme, currentTheme, THEME_COLORS, type Theme } from "@/lib/theme";
 
@@ -33,15 +33,28 @@ export function ThemeToggle() {
 }
 
 /**
+ * Returns a unique id; crypto.randomUUID needs a secure context and Safari 15.4+.
+ */
+function newThreadId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+/**
  * Starts a fresh conversation; only shown once there is something to clear.
+ * Also switches to a new thread: the LangGraph server keeps history per thread, and reusing
+ * the old thread after clearing the messages makes the next run fail ("Message not found").
  */
 export function NewChatButton() {
   const { messages, reset, stopGeneration, isLoading } = useCopilotChatInternal();
+  const { setThreadId } = useCopilotContext();
   if (!messages.length) return null;
 
   const startOver = () => {
     if (isLoading) stopGeneration();
     reset();
+    setThreadId(newThreadId());
   };
 
   return (

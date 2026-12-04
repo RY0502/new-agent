@@ -58,7 +58,9 @@ export default function Home() {
       <div className="app-shell">
         <AppHeader auth={auth} />
         <main className="chat-stage">
-          <div className="chat-panel">
+          {/* data-auth lets CSS hold the welcome screen back until the sign-in state is known,
+              so the page settles in one step instead of showing the welcome, then the gate. */}
+          <div className="chat-panel" data-auth={auth.loading ? "loading" : auth.loggedIn ? "in" : "out"}>
             <div className={`stream-line${streaming ? " active" : ""}`} aria-hidden />
             <CopilotChat
               className="dai-chat"

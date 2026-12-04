@@ -1,76 +1,31 @@
 /**
  * This is the main entry point for the agent.
  * It defines the workflow graph, state, tools, nodes and edges.
+ *
+ * Flow: appData -> nvidiaClassify -> (cloudflareChat | nvidiaSearchAnswer [Exa search + NVIDIA])
+ * Answers use the full conversation history (summarized when long, see answer-agent.ts).
  */
 
 import { RunnableConfig } from "@langchain/core/runnables";
-import { AIMessage, HumanMessage } from "@langchain/core/messages";
+import { AIMessage } from "@langchain/core/messages";
 import { MemorySaver, StateGraph } from "@langchain/langgraph";
 import { CopilotKitStateAnnotation } from "@copilotkit/sdk-js/langchain";
-import { copilotKitEmitMessage, copilotKitEmitState } from "@copilotkit/sdk-js/langchain";
+import { copilotKitCustomizeConfig, copilotKitEmitMessage } from "@copilotkit/sdk-js/langchain";
 import { Annotation } from "@langchain/langgraph";
-import { ChatGoogle } from "@langchain/google";
 import { getCloudflareClient, getNvidiaClient, parseClassification } from "./llm-providers";
 import { A2uiSchemaManager, parseResponseToParts } from "./a2ui/schema-manager";
 import { getCatalogConfig } from "./a2ui/catalog-source";
 import { convertToLegacyFormat } from "./a2ui/component-converter";
+import { contentText, lastUserText, recentTranscript, toConversation } from "./conversation";
+import { formatResultsForPrompt, searchWeb, type WebResult } from "./web-search";
+import { runAnswerAgent, willSummarize } from "./answer-agent";
 
-function extractText(c: any): string {
-  if (typeof c === "string") return c;
-  if (Array.isArray(c)) {
-    const tp = c.find((p) => p?.type === "text");
-    if (tp?.text) return String(tp.text);
-    return c.map((p: any) => (typeof p === "string" ? p : p?.text ?? "")).join(" ").trim();
-  }
-  if (typeof c?.text === "string") return c.text;
-  return "";
-}
-
-function getLastUserText(messages: any[]): string {
-  if (!Array.isArray(messages) || messages.length === 0) return "";
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    const role = (m as any)?.role ?? (m as any)?.type;
-    const isHuman =
-      m instanceof HumanMessage ||
-      role === "human" ||
-      role === "user";
-    if (isHuman) {
-      return extractText((m as any)?.content);
-    }
-  }
-  return "";
-}
-
-const REQUEST_TIMEOUT = Number(process.env.REQUEST_TIMEOUT || 120000); // 2 minutes for low-memory systems
-const LLM_TIMEOUT = Number(process.env.LLM_TIMEOUT || 90000);         // 90 seconds for LLM calls
+const LLM_TIMEOUT = Number(process.env.LLM_TIMEOUT || 90000);         // answer generation (incl. summarization)
 const NVIDIA_TIMEOUT = Number(process.env.NVIDIA_TIMEOUT || process.env.GROQ_TIMEOUT || 45000); // routing classifier
+const SEARCH_TIMEOUT = Number(process.env.EXA_TIMEOUT || 20000);      // Exa web search
 
 // Initialize A2UI v0.9 Schema Manager
 const a2uiSchemaManager = new A2uiSchemaManager("0.9", [getCatalogConfig()]);
-
-function getGeminiClient(): ChatGoogle {
-  const key1 = process.env.GOOGLE_API_KEY;
-  const key2 = process.env.ANOTHER_GOOGLE_API_KEY;
-  
-  // Round-robin between keys
-  const apiKey = keyToggle ? key1 : (key2 || key1);
-  keyToggle = !keyToggle;
-  
-  
-  // Create new instance with selected API key for true round-robin
-  const client = new ChatGoogle({
-    model: "gemini-2.5-flash",
-    apiKey: apiKey,
-    maxRetries: 1
-  }).bindTools([
-    {
-      googleSearch: {},
-    },
-  ]) as ChatGoogle;
-  
-  return client;
-}
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, operation: string): Promise<T> {
   return Promise.race([
@@ -130,8 +85,53 @@ function normalizeChartComponents(components: any[]): any[] {
   });
 }
 
+/**
+ * Component and chart guidance shared by both answer prompts.
+ */
+const A2UI_GUIDE =
+  "CHART RULES: When the user asks for a chart/graph/plot/visualization/trend, use the Chart component and pick the right `type`: " +
+  "'bar' for comparing discrete categories; 'line' for trends over time; 'area' (alias 'worm') for stock prices / financial time series; " +
+  "'pie' for parts of a whole (2-6 segments); 'donut' for a pie with a meaningful total. " +
+  "Chart.data points are {label, value}; value MUST be a pure number (no units, symbols, commas or text). Convert values before output. " +
+  "COMPONENT SELECTION: Stat for KPIs / metrics (include trend up/down/flat when comparing); Timeline for histories / milestones; " +
+  "Callout (variant: info|success|warning|error|quote) for tips, warnings, key insights or quotes; Steps for tutorials / processes; " +
+  "Badges for tags / categories / keywords. Pick the most visually appropriate component instead of plain Result text whenever the data fits. " +
+  "CONVERSATION: You see the whole conversation. Resolve follow-up questions (\"what about...\", \"make it a chart\", pronouns) using earlier turns.";
+
+/**
+ * Config for internal LLM calls: CopilotKit must not stream their raw tokens (routing JSON,
+ * A2UI JSON) into the chat. Only the rendered answer message and status updates are shown.
+ */
+function silent(config: RunnableConfig): RunnableConfig {
+  return copilotKitCustomizeConfig(config, { emitMessages: false, emitToolCalls: false });
+}
+
+/**
+ * Today's date for prompts, so "today"/"latest" questions are anchored correctly.
+ */
+function todayLine(): string {
+  return `Today's date is ${new Date().toISOString().slice(0, 10)}.`;
+}
+
+/**
+ * Parses an A2UI JSON reply and renders it in the UI tag format, prefixed by the status log.
+ */
+function renderAnswer(responseText: string, logs: string[], extraComponents: any[] = []): string {
+  const catalog = a2uiSchemaManager.getSelectedCatalog();
+  const components = [...normalizeChartComponents(parseResponseToParts(responseText, catalog)), ...extraComponents];
+  const text = convertToLegacyFormat(components);
+  return logs.length > 0 ? `<status>\n${logs.join("\n")}\n</status>\n\n${text}` : text;
+}
+
+/**
+ * Error reply in the UI tag format.
+ */
+function errorAnswer(prefix: string, error: unknown): AIMessage {
+  const errorMsg = error instanceof Error ? error.message : "Unknown error";
+  return new AIMessage(`<section>Error</section><a2-result>${prefix}: ${errorMsg}. Please try again.</a2-result>`);
+}
+
 // ─── A2UI v0.9 System ──────────────────────────────────────────────
-// Legacy component definitions removed - now using A2UI v0.9 catalog system
 // Component selection is handled automatically by the LLM via the catalog
 
 // 1. Define our agent state
@@ -141,6 +141,14 @@ const AgentStateAnnotation = Annotation.Root({
   needsSearch: Annotation<boolean>({
     value: (left, right) => (typeof right === "boolean" ? right : left),
     default: () => false,
+  }),
+  searchQuery: Annotation<string>({
+    value: (_left, right) => right,
+    default: () => "",
+  }),
+  searchResults: Annotation<WebResult[]>({
+    value: (_left, right) => right,
+    default: () => [],
   }),
   appEvent: Annotation<string>(),
   logs: Annotation<string[]>({
@@ -153,144 +161,99 @@ const AgentStateAnnotation = Annotation.Root({
 export type AgentState = typeof AgentStateAnnotation.State;
 
 /**
- * Answers non-search queries with Cloudflare Workers AI and converts the A2UI JSON reply
- * into the tag format the web renderer understands.
+ * Runs the answer agent over the full history. When the summarization middleware will condense
+ * older turns, a live "Summarizing…" status is shown first and the result is added to the log.
+ */
+async function answerWithHistory(
+  model: Parameters<typeof runAnswerAgent>[0],
+  systemPrompt: string,
+  state: typeof AgentStateAnnotation.State,
+  config: RunnableConfig,
+  logs: string[],
+  label: string,
+): Promise<{ text: string; logs: string[] }> {
+  const history = toConversation(state.messages as any);
+  const nextLogs = [...logs];
+  if (await willSummarize(history)) {
+    const summarizing = `Summarizing earlier conversation (${history.length} messages)`;
+    await copilotKitEmitMessage(config, `<status>${summarizing}</status>`);
+    nextLogs.push(summarizing);
+  }
+  const result = await withTimeout(runAnswerAgent(model, systemPrompt, history, silent(config)), LLM_TIMEOUT, label);
+  if (result.summarizedMessages > 0) {
+    const done = `Summarized ${result.summarizedMessages} earlier message${result.summarizedMessages === 1 ? "" : "s"} to keep context compact`;
+    await copilotKitEmitMessage(config, `<status>${done}</status>`);
+    nextLogs.push(done);
+  }
+  return { text: result.text, logs: nextLogs };
+}
+
+/**
+ * Answers questions that need no live data with Cloudflare Workers AI, using the full
+ * conversation history, and converts the A2UI JSON reply into the UI tag format.
  */
 const cloudflareChat = async (
   state: typeof AgentStateAnnotation.State,
   _config: RunnableConfig,
 ): Promise<typeof AgentStateAnnotation.Update> => {
   try {
-    const llm = getCloudflareClient();
-    const lastUser = getLastUserText(state.messages as any);
-    
-    // Generate A2UI v0.9 system prompt
     const systemPrompt = a2uiSchemaManager.generateSystemPrompt(
-      "You are a helpful assistant that can answer the given user query with the best of your knowledge. " +
-      "CHART RULES: When user asks for chart/graph/plot/visualize/trend, use the Chart component and pick the right `type`: " +
-      "• 'bar' → comparing discrete categories (population by country, revenue per region, votes per candidate). " +
-      "• 'line' → trends over time (temperature, user growth, GDP). " +
-      "• 'area' (alias 'worm') → stock prices, financial time series, sparklines, anything with a time axis where you want a filled trend look. " +
-      "• 'pie' → parts of a whole when there are 2–6 segments (market share, budget split, demographics). " +
-      "• 'donut' → same as pie but when a total in the center adds value. " +
-      "For Chart.data, each point MUST include {label, value}. value MUST be a pure number (no units/symbols like B, M, %, commas, or text). " +
-      "If needed, convert values to numeric before output. " +
-      "COMPONENT SELECTION: " +
-      "• Use Stat for KPIs / metrics / scores / summary numbers (always include trend up/down/flat when comparing). " +
-      "• Use Timeline for histories / milestones / chronological events. " +
-      "• Use Callout (variant: info|success|warning|error|quote) for tips, warnings, key insights, or quotes. " +
-      "• Use Steps for tutorials / how-tos / processes. Mark current/done steps with status. " +
-      "• Use Badges for tags / categories / technologies / quick keyword summaries. " +
-      "Pick the most visually appropriate component instead of plain Result text whenever the data fits."
+      `You are a helpful assistant that answers the user's questions to the best of your knowledge. ${todayLine()} ${A2UI_GUIDE}`
     );
-    
-    const reply = await withTimeout(
-      llm.invoke([
-        ["system", systemPrompt],
-        ["user", lastUser],
-      ] as any),
-      LLM_TIMEOUT,
-      "Cloudflare Workers AI call"
-    );
-    
-    let responseText = "";
-    if (typeof reply.content === "string") {
-      responseText = reply.content;
-    } else if (Array.isArray(reply.content)) {
-      const tp = (reply.content as any[]).find((p) => p?.type === "text");
-      responseText = tp?.text ?? "";
-    }
-    
-    // Parse A2UI v0.9 response
-    const catalog = a2uiSchemaManager.getSelectedCatalog();
-    const components = normalizeChartComponents(parseResponseToParts(responseText, catalog));
-    
-    // Convert to legacy format for existing renderer
-    let text = convertToLegacyFormat(components);
-
-    const finalLogs = state.logs || [];
-    if (finalLogs.length > 0) {
-      text = `<status>\n${finalLogs.join("\n")}\n</status>\n\n${text}`;
-    }
-
-    return { messages: [new AIMessage(text)] };
+    const answer = await answerWithHistory(getCloudflareClient(), systemPrompt, state, _config, state.logs || [], "Cloudflare Workers AI call");
+    return { messages: [new AIMessage(renderAnswer(answer.text, answer.logs))] };
   } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : "Unknown error";
-    console.error("Cloudflare chat error:", errorMsg);
-    return { 
-      messages: [new AIMessage(`<section>Error</section><a2-result>Unable to process request: ${errorMsg}. Please try again.</a2-result>`)] 
-    };
+    console.error("Cloudflare chat error:", error instanceof Error ? error.message : error);
+    return { messages: [errorAnswer("Unable to process request", error)] };
   }
 };
 
-let keyToggle = true;
+/**
+ * Searches the web with Exa for the classifier's standalone query, streaming status steps.
+ * A failed search returns no results (the answer then says so) instead of failing the turn.
+ */
+async function runWebSearch(query: string, config: RunnableConfig): Promise<{ results: WebResult[]; logs: string[] }> {
+  const searching = `Searching the web: ${query}`;
+  await copilotKitEmitMessage(config, `<status>${searching}</status>`);
+  try {
+    const results = await withTimeout(searchWeb(query), SEARCH_TIMEOUT, "Exa web search");
+    const found = `Found ${results.length} web source${results.length === 1 ? "" : "s"}`;
+    await copilotKitEmitMessage(config, `<status>${found}</status>`);
+    return { results, logs: [searching, found] };
+  } catch (error) {
+    const failed = `Web search unavailable (${error instanceof Error ? error.message : "error"})`;
+    console.error("Exa search error:", failed);
+    await copilotKitEmitMessage(config, `<status>${failed}</status>`);
+    return { results: [], logs: [searching, failed] };
+  }
+}
 
-const geminiSearch = async (
+/**
+ * Answers live-data questions: Exa web search, then the NVIDIA model grounded on those results
+ * and the full conversation history; appends the sources as a list.
+ */
+const nvidiaSearchAnswer = async (
   state: typeof AgentStateAnnotation.State,
   _config: RunnableConfig,
 ): Promise<typeof AgentStateAnnotation.Update> => {
   try {
-    const llm = getGeminiClient();
-    const lastUser = getLastUserText(state.messages as any);
-    
-    // Generate A2UI v0.9 system prompt with search-specific instructions
+    const query = state.searchQuery || lastUserText(state.messages as any);
+    const search = await runWebSearch(query, _config);
+    const results = search.results;
+    const logs = [...(state.logs || []), ...search.logs];
     const systemPrompt = a2uiSchemaManager.generateSystemPrompt(
-      "You are an agent with real-time web search capabilities. You MUST use the googleSearch tool to fetch current, up-to-date information for EVERY query. " +
-      "Do NOT rely on your training data - always perform a live web search first. " +
-      "\n\nCOMPONENT SELECTION: " +
-      "• Use Stat for KPIs / scores / summary numbers (with trend up/down/flat). " +
-      "• Use Timeline for histories / milestones / chronological events. " +
-      "• Use Callout (variant: info|success|warning|error|quote) for tips, warnings, key insights, or quotes. " +
-      "• Use Steps for tutorials / how-tos / processes. Mark current/done steps with status. " +
-      "• Use Badges for tags / categories / technologies / quick keyword summaries. " +
-      "\n\nCHART RULES: When user asks for chart/graph/plot/visualize/trend, use Chart and pick `type`: " +
-      "'bar' for category comparisons (population, revenue per region); " +
-      "'line' for general trends over time; " +
-      "'area' (or 'worm') for stock prices / financial time series / sparkline trends; " +
-      "'pie' for parts of a whole (market share, budget split, 2–6 segments); " +
-      "'donut' for pie + a total in the center. " +
-      "data points are {label, value} where value MUST be numeric only (no units/symbols/text). Convert values before output. " +
-      "\\n\\nIMAGE SEARCH: When users request images, search for HTTPS URLs from reliable sources (Imgur, Flickr, Reddit). " +
-      "Avoid HTTP, Wikipedia, Unsplash, Pexels. URLs must end with image extensions (.jpg, .jpeg, .png, .gif, .webp). " +
-      "\\n\\nVIDEO SEARCH: For videos, search YouTube with specific keywords. Extract 11-character video ID and use embed format: https://www.youtube.com/embed/VIDEO_ID. " +
-      "Prioritize official sources (sports leagues, VEVO, news, education)."
+      `You are an assistant with live web search. ${todayLine()} Answer the user's latest question using the WEB RESULTS below as the ` +
+        "source of truth for anything current; prefer the most recent information and cite sources inline as [n]. " +
+        "If the results do not contain the answer, say so briefly and give your best general knowledge, clearly marked. " +
+        "Only use image or video URLs that appear in the results (videos as https://www.youtube.com/embed/VIDEO_ID). " +
+        `${A2UI_GUIDE}\n\nWEB RESULTS (query: "${query}"):\n${formatResultsForPrompt(results)}`
     );
-    
-    const reply = await withTimeout(
-      llm.invoke([
-        ["system", systemPrompt],
-        ["user", lastUser],
-      ] as any),
-      LLM_TIMEOUT,
-      "Gemini API call"
-    );
-    
-    let responseText = String(reply.content || reply.text || "");
-    
-    // Parse A2UI v0.9 response
-    const catalog = a2uiSchemaManager.getSelectedCatalog();
-    const components = normalizeChartComponents(parseResponseToParts(responseText, catalog));
-    
-    // Convert to legacy format for existing renderer
-    let text = convertToLegacyFormat(components);
-    
-    console.log("=== GEMINI SEARCH A2UI v0.9 ===");
-    console.log("Components parsed:", components.length);
-    console.log("Legacy format length:", text.length);
-    console.log("===============================");
-
-    const finalLogs = state.logs || [];
-    if (finalLogs.length > 0) {
-      text = `<status>\n${finalLogs.join("\n")}\n</status>\n\n${text}`;
-    }
-
-    return { messages: [new AIMessage(text)] };
+    const answer = await answerWithHistory(getNvidiaClient("answer"), systemPrompt, state, _config, logs, "NVIDIA search answer");
+    const sources = results.length ? [{ List: { items: results.map((r, i) => `[${i + 1}] ${r.title} — ${r.url}`) } }] : [];
+    return { searchResults: results, messages: [new AIMessage(renderAnswer(answer.text, answer.logs, sources))] };
   } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : "Unknown error";
-    console.error("Gemini search error:", errorMsg);
-    return { 
-      messages: [new AIMessage(`<section>Error</section><a2-result>Unable to fetch search results: ${errorMsg}. Please try again.</a2-result>`)] 
-    };
+    console.error("NVIDIA search answer error:", error instanceof Error ? error.message : error);
+    return { messages: [errorAnswer("Unable to fetch search results", error)] };
   }
 };
 
@@ -305,30 +268,37 @@ const appData = async (
   };
 }
 
+const CLASSIFIER_PROMPT =
+  "Decide whether the user's LATEST message needs real-time web data (news, prices, scores, weather, recent events, anything " +
+  "time-sensitive or after your training) or can be answered from general knowledge / the conversation itself. " +
+  "Use the conversation to resolve follow-ups. If search is needed, write a standalone web search query that includes any " +
+  "context from earlier turns. Output ONLY JSON: {\"needs_search\": boolean, \"query\": \"string\", \"reason\": \"string\"}";
+
 /**
- * Decides with an NVIDIA-hosted model whether the query needs live web search.
+ * Decides with an NVIDIA-hosted model whether the latest message needs live web search,
+ * and rewrites it into a standalone search query using recent conversation turns.
  */
 const nvidiaClassify = async (
   state: typeof AgentStateAnnotation.State,
   _config: RunnableConfig
 ): Promise<typeof AgentStateAnnotation.Update> => {
+  const latest = lastUserText(state.messages as any);
   try {
-    const classifier = getNvidiaClient();
     const res = await withTimeout(
-      classifier.invoke([
-        ["system", 'Classify if the query requires real-time web data (SEARCH) or can be answered by training data (NO_SEARCH). Output ONLY JSON: {"needs_search": boolean, "reason": "string"}'],
-        ["user", getLastUserText(state.messages as any)],
-      ] as any),
+      getNvidiaClient("classify").invoke([
+        ["system", `${CLASSIFIER_PROMPT} ${todayLine()}`],
+        ["user", `Conversation so far:\n${recentTranscript(state.messages as any)}\n\nLatest message: ${latest}`],
+      ] as any, silent(_config)),
       NVIDIA_TIMEOUT,
       "NVIDIA classify"
     );
-    
-    const { needsSearch } = parseClassification(extractText(res.content));
-    
+
+    const { needsSearch, query } = parseClassification(contentText(res.content));
     const rawMsg = needsSearch ? "Routing: SEARCH" : "Routing: NO_SEARCH";
     await copilotKitEmitMessage(_config, `<status>${rawMsg}</status>`);
     return {
       needsSearch,
+      searchQuery: query || latest,
       logs: [...(state.logs || []), rawMsg],
     };
   } catch (error) {
@@ -337,17 +307,16 @@ const nvidiaClassify = async (
     await copilotKitEmitMessage(_config, `<status>${rawMsg}</status>`);
     return {
       needsSearch: false,
+      searchQuery: latest,
       logs: [...(state.logs || []), rawMsg],
     };
   }
 };
 
-// UI component selection is handled by the LLM via the A2UI v0.9 catalog
-
 export const route = (
   state: any,
-): "__end__" | "geminiSearch" | "cloudflareChat" => {
-  return state.needsSearch ? "geminiSearch" : "cloudflareChat";
+): "__end__" | "nvidiaSearchAnswer" | "cloudflareChat" => {
+  return state.needsSearch ? "nvidiaSearchAnswer" : "cloudflareChat";
 };
 
 // Exported uncompiled so the Spacefast worker can compile it without a checkpointer.
@@ -355,12 +324,12 @@ export const workflow = new StateGraph(AgentStateAnnotation)
   .addNode("appData", appData)
   .addNode("nvidiaClassify", nvidiaClassify)
   .addNode("cloudflareChat", cloudflareChat)
-  .addNode("geminiSearch", geminiSearch)
+  .addNode("nvidiaSearchAnswer", nvidiaSearchAnswer)
   .addEdge("__start__", "appData")
   .addEdge("appData", "nvidiaClassify")
   .addConditionalEdges("nvidiaClassify", route)
   .addEdge("cloudflareChat", "__end__")
-  .addEdge("geminiSearch", "__end__");
+  .addEdge("nvidiaSearchAnswer", "__end__");
 
 class LimitedMemorySaver extends MemorySaver {
   private maxCheckpoints: number;

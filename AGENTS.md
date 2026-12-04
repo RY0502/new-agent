@@ -18,7 +18,11 @@ Monorepo (npm workspaces, npm only; lockfile: package-lock.json): `apps/agent` (
 - Main answers: Cloudflare Workers AI via OpenAI-compatible API (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
   model `CLOUDFLARE_MODEL`, default `@cf/meta/llama-3.3-70b-instruct-fp8-fast`). Always set max_tokens (Workers AI default is 256).
 - Routing classifier: NVIDIA API (`NVIDIA_API_KEY`, `NVIDIA_MODEL` default `nvidia/nemotron-3.5-lightning-30b-a3b`, sent with `chat_template_kwargs.enable_thinking=false` (otherwise it returns empty content), timeout `NVIDIA_TIMEOUT`).
-- Live search: Gemini (`GOOGLE_API_KEY`, `ANOTHER_GOOGLE_API_KEY`). `*_BASE_URL` env vars override endpoints (used by the mock).
+- Live search: Exa via `@langchain/exa` (`EXA_API_KEY`, `EXA_NUM_RESULTS`, `EXA_TIMEOUT`); results ground the NVIDIA answer
+  (`nvidiaSearchAnswer`). Graph: appData -> nvidiaClassify (also rewrites a standalone search query) -> cloudflareChat | webSearch -> nvidiaSearchAnswer.
+- Answers use the full conversation (`src/conversation.ts`) through `createAgent` + `summarizationMiddleware` (`src/answer-agent.ts`;
+  `HISTORY_SUMMARY_TRIGGER_TOKENS` default 6000, `HISTORY_KEEP_MESSAGES` default 6, summaries by NVIDIA).
+- `*_BASE_URL` env vars (CLOUDFLARE/NVIDIA/EXA) override endpoints (used by the mock).
 - Run local bins with `npx --no -- <bin> ...` (the `--` matters: without it npx eats flags like `-v`).
 - `@langchain/langgraph-cli` is pinned to 1.1.13: newer CLIs require @langchain/langgraph >= 1.4 (agent uses 1.0.2).
 - `eslint` in apps/web currently crashes on its FlatCompat config (pre-existing).

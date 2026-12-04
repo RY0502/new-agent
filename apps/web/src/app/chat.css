@@ -282,6 +282,8 @@
 .dai-chat :is(a2-status, a2ui-status) + :is(a2-section, a2ui-section) { margin-top: 4px; }
 
 /* ─── Welcome screen ────────────────────────────────────────────────────── */
+/* Hidden (layout kept) until the auth check resolves, so it fades in exactly once. */
+.chat-panel[data-auth="loading"] .dai-welcome { visibility: hidden; animation: none; }
 .dai-welcome {
   margin: auto 0;
   padding: 24px 0 12px;

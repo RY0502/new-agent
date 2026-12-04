@@ -17,8 +17,9 @@
  * Uses the real keys in apps/agent/.env. LLM provider failures (e.g. quota/tier) still
  * produce an agent reply, so they are reported but do not fail the connectivity check.
  *
- * --mock-llm replaces Cloudflare Workers AI and NVIDIA with a local OpenAI-compatible mock
- * (no keys or quota needed) and additionally asserts the exact provider requests and answer.
+ * --mock-llm replaces Cloudflare Workers AI, NVIDIA and Exa with a local mock (no keys or quota
+ * needed) and runs a 3-turn conversation (chat -> web search -> follow-up), asserting the exact
+ * provider requests, Exa grounding, full-history use and the history summarization middleware.
  *
  * Usage: node scripts/integration-test.mjs [langgraph|spacefast|all] [--headed] [--mock-llm] [--prompt="..."]
  */
@@ -40,6 +41,12 @@ const PROMPT = (process.argv.find((a) => a.startsWith("--prompt=")) || "").slice
 const RUN_TIMEOUT_MS = 180_000;
 const MOCK_LLM_PORT = 8791;
 const MOCK_ANSWER = "Mock Workers AI answer: integration path verified.";
+const MOCK_SEARCH_ANSWER = "Mock NVIDIA search answer grounded on Exa.";
+const MOCK_SUMMARY = "Mock summary of the earlier conversation.";
+const MOCK_EXA_URL = "https://example.com/mock-exa-article";
+const MOCK_EXA_TEXT = "Mock Exa result text about todays technology headlines.";
+const MOCK_CONVERSATION = ["Hello! In one sentence, what can you do?", "What are today's top technology news headlines?", "Thanks. What was the first thing I asked you?"];
+const MOCK_NEW_CHAT_PROMPT = "Fresh start after new chat";
 
 const mode = process.argv.find((a) => ["langgraph", "spacefast", "all"].includes(a)) || "all";
 const headed = process.argv.includes("--headed");
@@ -122,8 +129,12 @@ function agentEnv() {
 }
 
 /**
- * OpenAI-compatible mock for both providers. /nvidia answers the routing JSON (wrapped in a
- * code fence, like small models often do); /cloudflare answers A2UI JSON. Supports stream=true.
+ * Local mock for all providers:
+ *  - /exa/search: Exa search results.
+ *  - /nvidia: told apart by max_tokens (agent budgets): 300 = routing JSON (search when the latest
+ *    message mentions "today"), 1024 = history summary, 4096 = web-grounded A2UI answer.
+ *  - /cloudflare: A2UI answer.
+ * OpenAI routes support stream=true. Every request is recorded for assertions.
  */
 async function startMockLlm() {
   const requests = [];
@@ -131,12 +142,25 @@ async function startMockLlm() {
     let body = "";
     for await (const chunk of req) body += chunk;
     const json = body ? JSON.parse(body) : {};
+    if (req.url.startsWith("/exa")) {
+      requests.push({ provider: "exa", path: req.url, auth: req.headers["x-api-key"], query: json.query, body });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ results: [{ title: "Mock Exa Article", url: MOCK_EXA_URL, publishedDate: "2026-12-04T00:00:00Z", text: MOCK_EXA_TEXT }] }));
+      return;
+    }
     const provider = req.url.startsWith("/nvidia") ? "nvidia" : "cloudflare";
-    requests.push({ provider, path: req.url, auth: req.headers.authorization, model: json.model, maxTokens: json.max_tokens ?? json.max_completion_tokens, stream: !!json.stream, thinkingOff: json.chat_template_kwargs?.enable_thinking === false });
-    const content =
-      provider === "nvidia"
-        ? '```json\n{"needs_search": false, "reason": "general knowledge"}\n```'
-        : JSON.stringify({ components: [{ Result: { content: MOCK_ANSWER } }, { Badges: { items: ["mock", "cloudflare"] } }] });
+    const maxTokens = json.max_tokens ?? json.max_completion_tokens;
+    const purpose = provider === "cloudflare" ? "answer" : maxTokens === 300 ? "classify" : maxTokens === 1024 ? "summary" : "answer";
+    const msgs = json.messages || [];
+    const lastUser = [...msgs].reverse().find((m) => m.role === "user")?.content ?? "";
+    requests.push({ provider, purpose, path: req.url, auth: req.headers.authorization, model: json.model, maxTokens, stream: !!json.stream, thinkingOff: json.chat_template_kwargs?.enable_thinking === false, body });
+    let content;
+    if (purpose === "classify") {
+      const search = /today/i.test(String(lastUser).split("Latest message:").pop());
+      content = "```json\n" + JSON.stringify({ needs_search: search, query: search ? "top technology news headlines today" : "", reason: "mock" }) + "\n```";
+    } else if (purpose === "summary") content = MOCK_SUMMARY;
+    else if (provider === "nvidia") content = JSON.stringify({ components: [{ Result: { content: MOCK_SEARCH_ANSWER } }] });
+    else content = JSON.stringify({ components: [{ Result: { content: MOCK_ANSWER } }, { Badges: { items: ["mock", "cloudflare"] } }] });
     const id = `chatcmpl-${requests.length}`;
     if (json.stream) {
       res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -167,6 +191,11 @@ function llmEnv() {
     CLOUDFLARE_API_TOKEN: "mock-cf-token",
     NVIDIA_BASE_URL: `${base}/nvidia/v1`,
     NVIDIA_API_KEY: "mock-nv-key",
+    EXA_BASE_URL: `${base}/exa`,
+    EXA_API_KEY: "mock-exa-key",
+    // Tiny thresholds so the 3-turn mock conversation exercises the summarization middleware.
+    HISTORY_SUMMARY_TRIGGER_TOKENS: "40",
+    HISTORY_KEEP_MESSAGES: "2",
   };
 }
 
@@ -214,9 +243,9 @@ async function startAgent(agentMode) {
 }
 
 /**
- * Opens the UI, sends PROMPT and waits for the agent's streamed reply. Returns what rendered.
+ * Opens the UI, sends each prompt in turn (waiting for every streamed reply) and returns what rendered.
  */
-async function chatThroughUi() {
+async function chatThroughUi(prompts, { newChatPrompt } = {}) {
   const browser = await chromium.launch({ headless: !headed });
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   const runtimeStatuses = [];
@@ -238,23 +267,43 @@ async function chatThroughUi() {
     // Google sign-in can't be automated: hide the sign-in gate (test only).
     await page.evaluate(() => document.querySelector(".auth-gate")?.remove());
     const box = page.locator(".dai-composer textarea");
-    await box.fill(PROMPT);
-    await page.locator('[aria-label="Send message"]').waitFor({ state: "visible" });
-    await box.press("Enter");
-
-    await page.locator(".copilotKitUserMessage", { hasText: PROMPT }).waitFor({ timeout: 15_000 });
-    await page.locator(".copilotKitAssistantMessage").first().waitFor({ timeout: RUN_TIMEOUT_MS });
-    // Finished when the stop button is gone and no thinking indicator remains.
-    await page.waitForFunction(
-      () => !document.querySelector('[aria-label="Stop generating"]') && !document.querySelector(".dai-thinking"),
-      null,
-      { timeout: RUN_TIMEOUT_MS, polling: 500 },
-    );
-    return await page.evaluate(() => ({
+    for (const [turn, prompt] of prompts.entries()) {
+      const answersBefore = await page.locator("a2-section").count();
+      await box.fill(prompt);
+      await page.locator('[aria-label="Send message"]').waitFor({ state: "visible" });
+      await box.press("Enter");
+      await page.locator(".copilotKitUserMessage", { hasText: prompt }).waitFor({ timeout: 15_000 });
+      // A turn is finished when its answer (new <a2-section>) is in and nothing is streaming.
+      await page.waitForFunction(
+        (before) =>
+          document.querySelectorAll("a2-section").length > before &&
+          !document.querySelector('[aria-label="Stop generating"]') &&
+          !document.querySelector(".dai-thinking"),
+        answersBefore,
+        { timeout: RUN_TIMEOUT_MS, polling: 500 },
+      );
+      if (prompts.length > 1) log(`  turn ${turn + 1}/${prompts.length} answered: ${prompt}`);
+    }
+    const snapshot = await page.evaluate(() => ({
       statusSteps: [...window.__statusSeen],
       assistantText: [...document.querySelectorAll(".copilotKitAssistantMessage")].map((m) => m.innerText.trim()).join("\n---\n"),
       a2Components: [...document.querySelectorAll(".copilotKitAssistantMessage *")].map((e) => e.tagName.toLowerCase()).filter((t) => t.startsWith("a2-")),
-    })).then((r) => ({ ...r, runtimeStatuses, pageErrors }));
+      componentData: [...document.querySelectorAll(".copilotKitAssistantMessage [data], .copilotKitAssistantMessage a2-list")].map((e) => e.data || e.getAttribute("data") || e.textContent || "").join("\n"),
+    }));
+    // Optional: "New chat", then one more turn that must not see the previous conversation.
+    if (newChatPrompt) {
+      await page.locator('[aria-label="New chat"]').click();
+      await page.locator(".dai-welcome").waitFor({ timeout: 10_000 });
+      await box.fill(newChatPrompt);
+      await box.press("Enter");
+      await page.waitForFunction(
+        () => document.querySelectorAll("a2-section").length > 0 && !document.querySelector('[aria-label="Stop generating"]') && !document.querySelector(".dai-thinking"),
+        null,
+        { timeout: RUN_TIMEOUT_MS, polling: 500 },
+      );
+      log("  new chat answered");
+    }
+    return { ...snapshot, runtimeStatuses, pageErrors };
   } finally {
     await browser.close();
   }
@@ -272,7 +321,7 @@ async function scenario(agentMode) {
     const web = start("web", "npx", ["--no", "--", "next", "dev", "-p", String(WEB_PORT), "-H", "127.0.0.1"], { cwd: WEB_DIR, env: agent.webEnv });
     await waitForHttp(`http://127.0.0.1:${WEB_PORT}/`, { proc: web });
     log(`${agentMode}: web up, sending a message through the UI`);
-    const result = await chatThroughUi();
+    const result = await chatThroughUi(mock ? MOCK_CONVERSATION : [PROMPT], { newChatPrompt: mock ? MOCK_NEW_CHAT_PROMPT : undefined });
 
     const steps = result.statusSteps.join(" | ");
     const checks = {
@@ -284,14 +333,31 @@ async function scenario(agentMode) {
       "no browser errors": result.pageErrors.length === 0,
     };
     if (mock) {
-      const nv = mock.requests.find((r) => r.provider === "nvidia");
-      const cf = mock.requests.find((r) => r.provider === "cloudflare");
-      checks["NVIDIA request: /v1/chat/completions, Bearer key, nemotron-3.5-lightning, thinking off"] =
+      const reqs = mock.requests;
+      const nv = reqs.find((r) => r.provider === "nvidia" && r.purpose === "classify");
+      const cfs = reqs.filter((r) => r.provider === "cloudflare");
+      const exa = reqs.find((r) => r.provider === "exa");
+      const nvAnswer = reqs.find((r) => r.provider === "nvidia" && r.purpose === "answer");
+      const summaries = reqs.filter((r) => r.purpose === "summary");
+      const lastCf = cfs.find((r) => r.body.includes("What was the first thing I asked you?"));
+      checks["NVIDIA routing: /v1/chat/completions, Bearer key, nemotron-3.5-lightning, thinking off"] =
         nv?.path === "/nvidia/v1/chat/completions" && nv.auth === "Bearer mock-nv-key" && nv.model === "nvidia/nemotron-3.5-lightning-30b-a3b" && nv.thinkingOff;
-      checks["Cloudflare request: /v1/chat/completions, Bearer token, llama-3.3-70b, max_tokens 4096"] =
-        cf?.path === "/cloudflare/v1/chat/completions" && cf.auth === "Bearer mock-cf-token" && cf.model === "@cf/meta/llama-3.3-70b-instruct-fp8-fast" && cf.maxTokens === 4096;
-      checks["mock answer rendered (A2UI parsed)"] = result.assistantText.includes(MOCK_ANSWER) && result.a2Components.includes("a2-badges");
-      log(`${agentMode}: provider calls: ${mock.requests.map((r) => `${r.provider}(${r.model}, stream=${r.stream})`).join(", ")}`);
+      checks["Cloudflare answer: /v1/chat/completions, Bearer token, llama-3.3-70b, max_tokens 4096"] =
+        cfs[0]?.path === "/cloudflare/v1/chat/completions" && cfs[0].auth === "Bearer mock-cf-token" && cfs[0].model === "@cf/meta/llama-3.3-70b-instruct-fp8-fast" && cfs[0].maxTokens === 4096;
+      checks["turn 1 rendered (Cloudflare A2UI parsed)"] = result.assistantText.includes(MOCK_ANSWER) && result.a2Components.includes("a2-badges");
+      checks["turn 2: Exa searched with the classifier's rewritten query"] =
+        exa?.path === "/exa/search" && exa.auth === "mock-exa-key" && exa.query === "top technology news headlines today";
+      checks["turn 2: NVIDIA answer grounded on Exa results"] = !!nvAnswer?.body.includes(MOCK_EXA_TEXT) && nvAnswer.thinkingOff;
+      checks["turn 2 rendered with sources list"] = result.assistantText.includes(MOCK_SEARCH_ANSWER) && result.componentData.includes(MOCK_EXA_URL);
+      checks["summarization middleware ran over earlier turns"] =
+        summaries.length > 0 && summaries.some((r) => r.body.includes("In one sentence, what can you do?"));
+      checks["turn 3: answer request carries history (summary + recent turns)"] =
+        !!lastCf && lastCf !== cfs[0] && lastCf.body.includes(MOCK_SUMMARY);
+      checks["summarization shown in the UI as a status step"] = /Summarizing earlier conversation/.test(steps) && /Summarized \d+ earlier message/.test(steps);
+      const afterReset = cfs.find((r) => r.body.includes(MOCK_NEW_CHAT_PROMPT));
+      checks["New chat: next answer does not carry the old conversation"] =
+        !!afterReset && !afterReset.body.includes("In one sentence, what can you do?") && !afterReset.body.includes(MOCK_SUMMARY);
+      log(`${agentMode}: provider calls: ${reqs.map((r) => `${r.provider}${r.purpose ? `:${r.purpose}` : ""}`).join(", ")}`);
     }
     const providerError = /Unable to (process request|fetch search results)/.test(result.assistantText);
     for (const [name, ok] of Object.entries(checks)) log(`${agentMode}: ${ok ? "PASS" : "FAIL"}  ${name}`);

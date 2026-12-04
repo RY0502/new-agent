@@ -74,8 +74,7 @@ nano .env
 
 **Required environment variables:**
 ```env
-GOOGLE_API_KEY=your_google_api_key
-ANOTHER_GOOGLE_API_KEY=your_backup_google_key
+EXA_API_KEY=your_exa_api_key
 CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id
 CLOUDFLARE_API_TOKEN=your_cloudflare_workers_ai_api_token
 NVIDIA_API_KEY=your_nvidia_api_key
