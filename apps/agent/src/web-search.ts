@@ -1,6 +1,9 @@
 /**
  * Live web search via the LangChain Exa integration (@langchain/exa + exa-js).
  * Results are passed to the answering model as grounding context.
+ *
+ * The client is exa-js 2.x (a direct dependency): @langchain/exa 1.0.2 bundles exa-js 1.x,
+ * which predates `maxAgeHours` and would return cached page contents by default.
  */
 
 import Exa from "exa-js";
@@ -15,8 +18,11 @@ export interface WebResult {
 
 const NUM_RESULTS = Number(process.env.EXA_NUM_RESULTS || 5);
 const MAX_CHARS_PER_RESULT = Number(process.env.EXA_MAX_CHARS || 1500);
+// Content freshness: 0 = live (fetched within the last 60 s), -1 = cache only, N = refetch if older than N hours.
+const MAX_AGE_HOURS = Number(process.env.EXA_MAX_AGE_HOURS || 0);
 
-type ExaContents = { text: { maxCharacters: number } };
+type ExaContents = { text: { maxCharacters: number }; maxAgeHours: number };
+type ExaToolClient = ConstructorParameters<typeof ExaSearchResults>[0]["client"];
 let exaTool: ExaSearchResults<ExaContents> | null = null;
 
 /**
@@ -27,8 +33,14 @@ function getExaTool(): ExaSearchResults<ExaContents> {
     const apiKey = process.env.EXA_API_KEY;
     if (!apiKey) throw new Error("EXA_API_KEY is not set");
     exaTool = new ExaSearchResults<ExaContents>({
-      client: new Exa(apiKey, process.env.EXA_BASE_URL || undefined),
-      searchArgs: { numResults: NUM_RESULTS, type: "auto", text: { maxCharacters: MAX_CHARS_PER_RESULT } },
+      // Same searchAndContents API; the cast only bridges the tool's exa-js 1.x client type.
+      client: new Exa(apiKey, process.env.EXA_BASE_URL || undefined) as unknown as ExaToolClient,
+      searchArgs: {
+        numResults: NUM_RESULTS,
+        type: "auto",
+        text: { maxCharacters: MAX_CHARS_PER_RESULT },
+        maxAgeHours: MAX_AGE_HOURS,
+      },
     });
   }
   return exaTool;

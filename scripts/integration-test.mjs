@@ -347,6 +347,7 @@ async function scenario(agentMode) {
       checks["turn 1 rendered (Cloudflare A2UI parsed)"] = result.assistantText.includes(MOCK_ANSWER) && result.a2Components.includes("a2-badges");
       checks["turn 2: Exa searched with the classifier's rewritten query"] =
         exa?.path === "/exa/search" && exa.auth === "mock-exa-key" && exa.query === "top technology news headlines today";
+      checks["turn 2: Exa asked for live contents (contents.maxAgeHours = 0)"] = JSON.parse(exa?.body || "{}").contents?.maxAgeHours === 0;
       checks["turn 2: NVIDIA answer grounded on Exa results"] = !!nvAnswer?.body.includes(MOCK_EXA_TEXT) && nvAnswer.thinkingOff;
       checks["turn 2 rendered with sources list"] = result.assistantText.includes(MOCK_SEARCH_ANSWER) && result.componentData.includes(MOCK_EXA_URL);
       checks["summarization middleware ran over earlier turns"] =

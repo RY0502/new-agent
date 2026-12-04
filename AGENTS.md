@@ -18,7 +18,9 @@ Monorepo (npm workspaces, npm only; lockfile: package-lock.json): `apps/agent` (
 - Main answers: Cloudflare Workers AI via OpenAI-compatible API (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
   model `CLOUDFLARE_MODEL`, default `@cf/meta/llama-3.3-70b-instruct-fp8-fast`). Always set max_tokens (Workers AI default is 256).
 - Routing classifier: NVIDIA API (`NVIDIA_API_KEY`, `NVIDIA_MODEL` default `nvidia/nemotron-3.5-lightning-30b-a3b`, sent with `chat_template_kwargs.enable_thinking=false` (otherwise it returns empty content), timeout `NVIDIA_TIMEOUT`).
-- Live search: Exa via `@langchain/exa` (`EXA_API_KEY`, `EXA_NUM_RESULTS`, `EXA_TIMEOUT`); results ground the NVIDIA answer
+- Live search: Exa via `@langchain/exa` (`EXA_API_KEY`, `EXA_NUM_RESULTS`, `EXA_TIMEOUT`); results ground the NVIDIA answer.
+  The client is exa-js 2.x (pinned direct dep; @langchain/exa bundles 1.x, which lacks `maxAgeHours`). Contents are
+  live by default (`contents.maxAgeHours=0`, override with `EXA_MAX_AGE_HOURS`); the mock test asserts it
   (`nvidiaSearchAnswer`). Graph: appData -> nvidiaClassify (also rewrites a standalone search query) -> cloudflareChat | webSearch -> nvidiaSearchAnswer.
 - Answers use the full conversation (`src/conversation.ts`) through `createAgent` + `summarizationMiddleware` (`src/answer-agent.ts`;
   `HISTORY_SUMMARY_TRIGGER_TOKENS` default 6000, `HISTORY_KEEP_MESSAGES` default 6, summaries by NVIDIA).
