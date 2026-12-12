@@ -33,19 +33,36 @@ export function useAuthStatus(): AuthStatus {
       setUser(null);
       return;
     }
-    import("@/lib/appwrite").then(({ getAppwriteAccount }) => {
-      const account: Account = getAppwriteAccount();
-      account
-        .get()
-        .then((u) => {
-          const name = (u as { name?: string }).name;
-          const email = (u as { email?: string }).email;
-          const prefs = (u as { prefs?: Record<string, unknown> }).prefs;
-          setUser({ name, email, prefs });
-        })
-        .catch(() => setUser(null))
-        .finally(() => setLoading(false));
-    });
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    import("@/lib/appwrite")
+      .then(({ getAppwriteAccount }) => {
+        const account: Account = getAppwriteAccount();
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Auth check timed out")), 5000);
+        });
+        return Promise.race([account.get(), timeout]);
+      })
+      .then((u) => {
+        if (cancelled) return;
+        const name = (u as { name?: string }).name;
+        const email = (u as { email?: string }).email;
+        const prefs = (u as { prefs?: Record<string, unknown> }).prefs;
+        setUser({ name, email, prefs });
+      })
+      .catch(() => {
+        if (!cancelled) setUser(null);
+      })
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   const login = useCallback(() => {

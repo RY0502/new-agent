@@ -288,7 +288,10 @@ async function chatThroughUi(prompts, { newChatPrompt } = {}) {
       statusSteps: [...window.__statusSeen],
       assistantText: [...document.querySelectorAll(".copilotKitAssistantMessage")].map((m) => m.innerText.trim()).join("\n---\n"),
       a2Components: [...document.querySelectorAll(".copilotKitAssistantMessage *")].map((e) => e.tagName.toLowerCase()).filter((t) => t.startsWith("a2-")),
-      componentData: [...document.querySelectorAll(".copilotKitAssistantMessage [data], .copilotKitAssistantMessage a2-list")].map((e) => e.data || e.getAttribute("data") || e.textContent || "").join("\n"),
+      componentData: [
+        ...[...document.querySelectorAll(".copilotKitAssistantMessage [data], .copilotKitAssistantMessage a2-list")].map((e) => e.data || e.getAttribute("data") || e.textContent || ""),
+        ...[...document.querySelectorAll(".copilotKitAssistantMessage .dai-sources a")].map((a) => a.href || ""),
+      ].join("\n"),
     }));
     // Optional: "New chat", then one more turn that must not see the previous conversation.
     if (newChatPrompt) {

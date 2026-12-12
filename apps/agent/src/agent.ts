@@ -228,9 +228,21 @@ async function runWebSearch(query: string, config: RunnableConfig): Promise<{ re
   }
 }
 
+function formatSourcesTag(results: WebResult[]): string {
+  if (!results.length) return "";
+  const payload = results.map((r, i) => ({
+    index: i + 1,
+    title: r.title,
+    url: r.url,
+    publishedDate: r.publishedDate,
+  }));
+  const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+  return `\n\n<a2-sources>${safeJson}</a2-sources>`;
+}
+
 /**
  * Answers live-data questions: Exa web search, then the NVIDIA model grounded on those results
- * and the full conversation history; appends the sources as a list.
+ * and the full conversation history; appends the sources as structured cards.
  */
 const nvidiaSearchAnswer = async (
   state: typeof AgentStateAnnotation.State,
@@ -249,8 +261,8 @@ const nvidiaSearchAnswer = async (
         `${A2UI_GUIDE}\n\nWEB RESULTS (query: "${query}"):\n${formatResultsForPrompt(results)}`
     );
     const answer = await answerWithHistory(getNvidiaClient("answer"), systemPrompt, state, _config, logs, "NVIDIA search answer");
-    const sources = results.length ? [{ List: { items: results.map((r, i) => `[${i + 1}] ${r.title} — ${r.url}`) } }] : [];
-    return { searchResults: results, messages: [new AIMessage(renderAnswer(answer.text, answer.logs, sources))] };
+    const rendered = renderAnswer(answer.text, answer.logs) + formatSourcesTag(results);
+    return { searchResults: results, messages: [new AIMessage(rendered)] };
   } catch (error) {
     console.error("NVIDIA search answer error:", error instanceof Error ? error.message : error);
     return { messages: [errorAnswer("Unable to fetch search results", error)] };
