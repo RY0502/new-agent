@@ -17,7 +17,7 @@ export default function AppHeader({ auth }: { auth: AuthStatus }) {
         </div>
         <div className="min-w-0">
           <div className="brand-name">
-            Definitive<span>.AI</span>
+            Yadav<span>.GPT</span>
           </div>
           <div className="brand-tag">Agentic assistant</div>
         </div>

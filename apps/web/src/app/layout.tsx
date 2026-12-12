@@ -10,9 +10,9 @@ const spaceGrotesk = Space_Grotesk({ subsets: ["latin"], variable: "--font-space
 const jetbrainsMono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "Definitive.AI",
+  title: "Yadav.GPT",
   description: "Next-gen agentic assistant with live search, rich answers and voice input.",
-  appleWebApp: { capable: true, title: "Definitive.AI", statusBarStyle: "black-translucent" },
+  appleWebApp: { capable: true, title: "Yadav.GPT", statusBarStyle: "black-translucent" },
 };
 
 // viewport-fit=cover enables safe-area insets (iPhone notch / home bar);

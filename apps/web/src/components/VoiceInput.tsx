@@ -174,7 +174,7 @@ export default function VoiceInput({ inProgress, onSend, chatReady = false, onSt
         </p>
       ) : (
         <p className="dai-composer-note">
-          Definitive.AI can make mistakes. Verify important information. · Crafted by <strong>RYaxn</strong>
+          Yadav.GPT can make mistakes. Verify important information. · Crafted by <strong>RYaxn</strong>
         </p>
       )}
     </div>

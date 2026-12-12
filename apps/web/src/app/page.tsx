@@ -36,7 +36,7 @@ function AuthGate({ login }: Pick<AuthStatus, "login">) {
         <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl text-white" style={{ background: "var(--brand-grad)" }}>
           <Sparkles className="h-7 w-7" />
         </div>
-        <h2>Welcome to Definitive.AI</h2>
+        <h2>Welcome to Yadav.GPT</h2>
         <p>Sign in to start a conversation with live search, rich visual answers and voice input.</p>
         <button type="button" className="btn-primary w-full" onClick={login}>
           Continue with Google
@@ -70,7 +70,7 @@ export default function Home() {
               ErrorMessage={ChatErrorMessage}
               markdownTagRenderers={a2uiTagRenderers}
               onInProgress={setStreaming}
-              labels={{ title: "Definitive.AI", initial: "", placeholder: "Ask anything…" }}
+              labels={{ title: "Yadav.GPT", initial: "", placeholder: "Ask anything…" }}
               icons={chatIcons}
               imageUploadsEnabled
             />
